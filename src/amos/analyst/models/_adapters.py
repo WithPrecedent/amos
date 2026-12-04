@@ -2337,7 +2337,7 @@ def _collinear(exog: pd.DataFrame, rows: int = 250000) -> list[str]:
         factor = cast(
             'np.ndarray', np.linalg.qr(np.vstack([factor, block]), mode = 'r'))
     singular = np.linalg.svd(factor, compute_uv = False)
-    largest = singular.max() if singular.size else 0.0
+    largest = float(np.max(singular)) if singular.size else 0.0
     tolerance = largest * max(count, width) * np.finfo(float).eps
     # Modified Gram-Schmidt on the compact R factor (preserving exact inner
     # products R^T R = X^T X) identifies each column that is a linear

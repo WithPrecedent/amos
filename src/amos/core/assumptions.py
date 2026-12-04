@@ -1403,7 +1403,7 @@ def brant_test(
     rows, width = values.shape
     compact = np.unique(codes, return_inverse = True)[1] if len(codes) else (
         np.asarray([], dtype = int))
-    cutoffs = int(compact.max()) if len(compact) else 0
+    cutoffs = int(np.max(compact)) if len(compact) else 0
     if width == 0 or cutoffs < 2 or rows <= width + cutoffs:  # noqa: PLR2004
         return None
     design = np.column_stack([np.ones(rows), values])

@@ -853,7 +853,7 @@ def _feature(explanation: Any, name: str | None) -> str:
     names = list(explanation.feature_names)
     if name is None:
         values = np.abs(np.asarray(explanation.values))
-        return str(names[int(values.mean(axis = 0).argmax())])
+        return str(names[int(np.argmax(values.mean(axis = 0)))])
     if name not in names:
         message = f'{name!r} is not one of the explained features'
         raise KeyError(message)

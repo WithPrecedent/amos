@@ -195,6 +195,9 @@ All notable changes to this project will be documented in this file.
   `utilities._gpus`, the GPU fallback is only reported once the CPU fit
   works, and the mlxtend parity test uses the seeded, shuffled folds of
   `search_folds`.
+* `mypy` passes with NumPy 2.5's type stubs (on Python 3.14), which reject
+  `ndarray.max()` and `ndarray.argmax()` without arguments; `np.max` and
+  `np.argmax` are used instead.
 
 ## 0.10.3
 
