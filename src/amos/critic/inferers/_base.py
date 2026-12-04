@@ -518,10 +518,16 @@ def _numbers(values: pd.Series) -> pd.Series:
             other.
 
     """
-    if pd.api.types.is_numeric_dtype(values.dtype):
+    if (
+        pd.api.types.is_numeric_dtype(values.dtype)
+        or pd.api.types.is_bool_dtype(values.dtype)):
         return values.astype(float)
-    levels = sorted(values.dropna().unique().tolist())
-    numbers: pd.Series = (values == levels[-1]).astype(float)
+    levels = _levels(values)
+    if not levels:
+        return pd.Series(np.nan, index = values.index, dtype = float)
+    numbers = pd.Series(np.nan, index = values.index, dtype = float)
+    present = values.notna()
+    numbers.loc[present] = (values.loc[present] == levels[-1]).astype(float)
     return numbers
 
 

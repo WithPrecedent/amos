@@ -119,6 +119,7 @@ class Download(Loader):
             )
             raise ValueError(message)
         folder = pathlib.Path(self._get_clerk().input_folder)
+        allow_unsafe = bool(kwargs.pop('allow_unsafe', False))
         if link is not None:
             path = _web.download_linked_file(
                 text,
@@ -128,17 +129,20 @@ class Download(Loader):
                 refresh = refresh,
                 timeout = timeout,
                 session = session,
+                resume = resume,
                 required_member = required_member)
         else:
+            destination = utilities.safe_path(
+                folder, file_name or _web._name_of(text))
             path = _web.download_file(
                 text,
-                folder / (file_name or _web._name_of(text)),
+                destination,
                 refresh = refresh,
                 timeout = timeout,
                 session = session,
                 resume = resume,
                 required_member = required_member)
-        return self.read(path, **kwargs)
+        return self.read(path, allow_unsafe = allow_unsafe, **kwargs)
 
     """ Private Methods """
 

@@ -76,8 +76,11 @@ class Pretest(base.Operation, abc.ABC):
 
         """
         kinds = _techniques(techniques)
-        verdicts = conditions.judge_before(
-            item, kinds, check = self._check(), parameters = kwargs)
+        if techniques is not None and not kinds:
+            verdicts: list[conditions.Verdict] = []
+        else:
+            verdicts = conditions.judge_before(
+                item, kinds, check = self._check(), parameters = kwargs)
         item.tables[self.name] = conditions.tabulate(verdicts)
         failed = [
             verdict.describe() for verdict in verdicts if verdict.violated]

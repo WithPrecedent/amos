@@ -18,7 +18,10 @@ def test_imputers_fill_missing_values(
     amos.splitters.TrainTest().apply(dataset)
     kind().apply(dataset)
     assert not dataset.data['age'].isna().any()
-    assert dataset.history[-1]['columns'] == ['age']
+    expected = (
+        ['age', 'income'] if name in {'iterative_impute', 'knn_impute'}
+        else ['age'])
+    assert dataset.history[-1]['columns'] == expected
 
 
 def test_mode_impute_fills_text() -> None:

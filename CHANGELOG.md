@@ -4,6 +4,198 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## 0.11.0
+
+### Security & Safety
+
+* **Breaking:** `download` now blocks loading pickle and joblib files by
+  default (`allow_unsafe = False`), to prevent arbitrary code execution from
+  untrusted remote files. Pass `allow_unsafe = True` to opt in; local
+  `save_data` `.joblib` checkpoints continue to load through `load_file` and
+  `Dataset.create`.
+* Path traversal is now prevented when naming downloaded files, saving data,
+  and exporting project artifacts, using new `utilities.safe_filename` and
+  `utilities.safe_path` helpers. Downloads also validate redirect URL schemes,
+  handle HTTP 416 range responses cleanly, clean up failed archive downloads,
+  close internally opened `requests.Session` instances, forward `resume` in
+  `download_linked_file`, and resolve `page_links` against the final URL and
+  `<base href>`.
+* `filter_rows`, `derive_columns`, and `load_chunks` now isolate `pandas`
+  `eval` and `query` calls with empty `local_dict` and `global_dict` scopes so
+  expressions cannot reference local variables or Python globals.
+
+### Core Engine & Workflows
+
+* `Dataset` now records canonical `model_kind` alongside `model_name`, so
+  `audit_assumptions`, `auto_evaluator`, `auto_plot`, and `Experiment`
+  recognize renamed models (such as `Logit(name = 'custom_logit')`).
+* `Dataset.create` validates `task` and `label` when given an existing
+  `Dataset` without clobbering its existing `task`; `infer_task` handles
+  all-NaN float columns; `Dataset.resample` promotes non-nullable NumPy
+  integer/boolean group and order columns to nullable dtypes when synthetic
+  rows introduce missing values; `update_features` protects `label`, `groups`,
+  and `order` and prunes stale `kinds`; and `_validate_groups` deduplicates
+  group columns.
+* `Experiment.apply` ensures `NaN` scores never beat finite scores, handles
+  `n_jobs in (None, 1)` cleanly, and fixes `Experiment.tabulate()` for empty
+  scores or a metric named `"score"`.
+* `Project.create` deep-copies its `idea` before mutating it; `Project.export`
+  validates switches and `replication_format` before writing files, exports
+  `regression_table` even when `predictions` is `None`, and inspects nested
+  nodes for model-specific techniques. `Project.winning_settings()` now also
+  pins the best hyperparameters from single-model searches (not only
+  experiments), handles `'n_jobs'` and `{worker}_parameters`, preserves
+  winning model-specific settings, and recursively converts plain values.
+* `Clerk` and `workspace()` resolve `~` and relative paths consistently and
+  respect `nagata` format aliases; `Findings` uses `train_rows`/`test_rows`
+  and formats non-numeric metrics safely.
+* `utilities.gpus()` returns fresh dict copies and checks `cuDeviceGet` first;
+  `utilities.import_tool` avoids misattributing internal `ModuleNotFoundError`
+  failures to missing extras; `utilities.quote_bare_values` handles prefixed
+  string literals, `nan`/`inf`, unknown comparison columns, and non-string
+  column names; and `utilities.unwrap_categorical` standardizes safe
+  categorical unwrapping across modules.
+
+### Assumptions, Pretests & Audits
+
+* `box_tidwell_test` automatically shifts non-positive continuous features by
+  `1 - min(x)` and filters non-finite values so linearity of log-odds is
+  checked on centered and negative predictors instead of being skipped.
+* `breusch_pagan_test`, `first_stage_test`, `reset_test`, and `little_test`
+  use matrix rank for degrees of freedom and handle constant, collinear, or
+  non-finite columns safely.
+* `brant_test` remaps category codes contiguously and uses PSD
+  eigendecomposition; `ParallelTrends` handles binary string treatments;
+  `schoenfeld_test` handles all-tied event times; `ProportionalOdds` and
+  linearity checks align rows positionally without column-name collisions;
+  `IndependentErrors` reports the failing test's statistic and p-value; and
+  `_standardized` avoids 1D crashes.
+* `Pretest.apply(techniques = [...])` now returns an empty table instead of
+  running all pretests when the requested techniques declare no conditions.
+
+### Models, Validators, Metrics & Preprocessing
+
+* New `logit_encode` encoder (`amos.encoders.LogitEncode`) wraps
+  `LogitEncoder` from [logit-encode](https://WithPrecedent.github.io/logit-encode),
+  which replaces each category with its log odds, coefficient, or marginal
+  effect from a logit model of a class label (binary or multiclass). Training
+  rows are cross-fitted to limit leakage. `auto_encoder` screens it out
+  unless the label is classes. `logit-encode` joins the `encoders` extra.
+* `Model.apply(..., scoring = ...)` now accepts `amos` metric names (such as
+  `"rmse"`, `"matthews"`, and `"concordance"`) in addition to scikit-learn
+  scorer names. Hyperparameter searches exclude `column_parameters`,
+  `cat_features`, and `hidden_layer_sizes` from search spaces, squeeze 2D
+  `(N, 1)` predictions, shuffle `search_folds` deterministically with
+  `item.seed` while excluding `item.synthetic` rows from validation splits,
+  restore Optuna verbosity, use nullable `'Int64'` ranks, log GPU fallback
+  warnings after CPU fitting succeeds, and record unwrapped parameters for
+  `LabelCoded` models.
+* `Bambi` no longer auto-injects `item.groups[0]` when a custom `formula` is
+  supplied; `Gpboost` declares `'binary_label'` in `needs` and guards empty
+  `coordinates = []`.
+* Model adapters (`Statsmodel`, `FixedEffects`, `ProportionalHazards`,
+  `BayesianMixedModel`, `BayesianAdditiveTrees`, `GaussianProcessBoosting`)
+  add `eq = False`, scikit-learn tags, `_estimator_type`, and `score()`, align
+  `FixedEffects.coef_` and `ProportionalHazards.predict`, replace unpivoted QR
+  in `_collinear` with exact left-to-right Modified Gram-Schmidt on the
+  compact block-QR factor, fix `GaussianProcessBoosting` `np.integer` seeds
+  and `gp_parameters` merging, fix `BayesianMixedModel` multi-dimensional
+  coefficient extraction and intercept/regex handling, and guard
+  `BayesianAdditiveTrees` `HalfNormal` NaNs and Poisson `exp` overflow.
+* `concordance_index` is rewritten from `O(N^2)` to an exact `O(N log N)`
+  Fenwick-tree algorithm handling ties and `NaN` values; `Metric._observed`
+  honors `pos_label` overrides, `Metric._prepare` passes binary `labels` for
+  single-class folds, and `F1` sets `zero_division = 0`.
+* `LeaveOneOut` and `CatBoost` encoders avoid training target leakage during
+  `transform`; multiclass target encoders wrap estimators in
+  `PolynomialWrapper`; `ColumnWise` handles single-string `columns`, sparse
+  matrices, and 1D outputs; `IterativeImpute` and `KnnImpute` select all
+  numeric predictors for multivariate imputation; `SimpleImputer`s set
+  `keep_empty_features = True` and `ModeImpute` calls `infer_objects()`;
+  `Sampler` guards unsplit datasets and uses exact `sample_indices_` for
+  `enn_`/`tomek_`; and `GroupSplit` and `Validator` handle missing groups,
+  nullable dtypes, `n_jobs in (None, 1)`, 2D predictions, and `Cox` CV.
+
+### Auto, Pipelines, Evaluators, Inferers & Plots
+
+* **Breaking:** `auto.profile()` now treats only ordered categorical labels
+  (`pd.CategoricalDtype(ordered = True)`) as ordinal (rather than any integer
+  label) and computes row counts, missingness, and class balance on full real
+  training rows before subsampling. `AutoImputer`, `AutoSampler`, `_best`,
+  `_cross_validate`, `_evaluators`, and `_model_plots` handle `NaN` scores,
+  tie-breaking, missing `imblearn`, stripped search parameters, `model_kind`,
+  and non-finite values safely.
+* **Breaking:** Statistical inference pipelines (`_REFERENCE_LEVEL`) now
+  restrict `auto_encode` to `['one_hot', 'count', 'date_parts']`.
+  `cox_regression` uses `concordance` for CV and scorecard evaluation, and
+  `pipelines.expand()` fixes stage-specific pipeline override precedence.
+* `PCA(standardize = False)` now scales unstandardized eigenvalues by
+  `rows - 1` (`ddof = 1` sample covariance) and drops non-finite/missing rows
+  before checking variance in both `PCA` and `FactorAnalysis`; `Conformal`
+  uses `validators._columns`, real training rows, and raises
+  `IncompatibleTechniqueError` for classifiers without `predict_proba`;
+  `ShapImportance` averages `|SHAP|` across all classes for multiclass models,
+  groups `_explain_given` by unique fixed-effect combinations, and tracks the
+  fitted model id; `FeatureImportance` drops collinear features consistently
+  for aligned `FixedEffects`; `Scorecard` ranks `NaN` last, requires at least
+  2 groups for fairness metrics, and catches per-metric `ValueError`; and
+  `RegressionTable` aligns bootstrap confidence intervals and p-values via
+  normal-theory CIs, resamples with `validators._resampled`, and honors
+  explicit `validator` arguments and missing `cv_*` metrics.
+* `inferers._numbers` preserves `NaN` and nullable booleans; Tigramite
+  `_links` normalizes reversed contemporaneous (`<--`, `<-o`) edges so `cause`
+  is always at the tail; `DifferenceInDifferences` guards 2-period `[1, 2]`
+  coding and missing unit IDs and returns event-study tables via
+  `Inference.tables`; `PotentialOutcomes` vectorizes level coding in `O(N)`
+  and handles numeric/string level arguments consistently; and `Dowhy`
+  computes bootstrapped uncertainty in a single pass.
+* Plots serialize global `matplotlib`/`pyplot` state mutations with a
+  re-entrant lock (`_PLOT_LOCK`), validate explicit `source` tables in
+  `ImportancePlot`, accept single-string `columns`/`features`, handle integer
+  column names and `±inf` values, cap discrete `DistributionFits` grids to
+  prevent OOM, guard empty `PairPlot`, switch `'C3'` (yellow in `'bright'`) to
+  `'C1'` (red) in `PredictionIntervals` and `SearchPlot`, add a legend to
+  `SearchPlot`, set `starts_at_zero = 'y'` on `ScreePlot`, fix
+  `PartialDependence` for 2-way pairs and integer dtypes, guard `ActualVsPredicted`
+  and `ResidualPlot` against classifiers with seeded subsampling, use real
+  training rows in `LearningCurve`/`ValidationCurve`, invalidate cached SHAP
+  explanations when the model changes, guard nullable `pd.NA` in
+  `ShapGroupDifference`, and skip unnecessary full SHAP computation in
+  `ShapPartialDependence` when `feature` is given.
+
+### Wrangling Details
+
+* `CleanNumbers` parses accounting parentheses `($1,234.50)` as negative
+  numbers, negative currency `-$1,234.50`, Unicode minus `−5`, and empty
+  `decimal`; `CleanBooleans` handles nullable `NA` and custom numeric
+  mappings; `CleanDates` falls back to UTC on mixed timezones and protects
+  integer years; `RenameColumns` handles swapped/chained renames and updates
+  `order`; `LoadFile` returns `.txt` files as a 1-row `DataFrame({'text': ...})`;
+  `Merger` prefixes colliding non-key columns when `prefix` is set with
+  `columns = None` and preserves 64-bit ints and tz-aware/wide-range dates;
+  `SaveData` writes `.joblib` files atomically and rolls back `history` on
+  errors; and `GroupRows`, `Coalesce`, `MapValues`, `HtmlToText`, `DropConstant`,
+  `DropDuplicates`, `KeepColumns`, and `Shaper` guard edge cases and reserved
+  argument names.
+
+### Tooling, CI & Tests
+
+* Removed tracked `,python-version`, added `src/amos/py.typed`, removed
+  `fix = true` from Ruff config, added `python_version = "3.11"` to mypy,
+  scoped coverage to `amos`, cleaned up `pyproject.toml`, `ci.yml`,
+  `dependabot.yml`, `mkdocs.yml`, and `README.md`.
+* Fixed `tests/test_main.py` to scan `src/amos` recursively (`.rglob('*.py')`),
+  replaced `os.chdir` with `monkeypatch.chdir` across test files, and added
+  24 targeted regression tests in `tests/core/test_audit_regressions.py`.
+* Docs: regenerated the technique catalog and assumptions page; documented
+  `download`'s `allow_unsafe`, `amos` metric names as a model's `scoring`,
+  and the inference pipelines' encoders; and moved `Clerk`'s inherited
+  `framework` out of its Args so `mkdocs build --strict` passes.
+* Tests follow the new behavior: the GPU tests clear the cache of
+  `utilities._gpus`, the GPU fallback is only reported once the CPU fit
+  works, and the mlxtend parity test uses the seeded, shuffled folds of
+  `search_folds`.
+
 ## 0.10.3
 
 * `gpboost` is a new model, which wraps GPBoost (now in the `boosting`

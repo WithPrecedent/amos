@@ -95,6 +95,7 @@ Contents:
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import importlib
 import warnings
@@ -581,6 +582,7 @@ class IndependentErrors(conditions.Assumption):
         groups = (
             item.data.loc[residuals.index, item.groups[0]]
             if item.groups else None)
+        serial_failed = False
         if ordered:
             serial = serial_correlation_test(
                 residuals,
@@ -594,6 +596,7 @@ class IndependentErrors(conditions.Assumption):
                     f'{p_value:.3f}')
                 found.append(text)
                 if p_value < alpha and abs(rho) > _AUTOCORRELATION:
+                    serial_failed = True
                     failed.append(
                         f'rows next to each other in {ordered[0]!r} are '
                         f'correlated ({text})')
@@ -605,9 +608,10 @@ class IndependentErrors(conditions.Assumption):
                     f'intraclass correlation {icc:.2f} within '
                     f'{item.groups[0]!r}, p = {p_group:.3f}')
                 found.append(text)
-                if statistic is None:
+                cluster_failed = p_group < alpha and icc > _CLUSTERED
+                if statistic is None or (cluster_failed and not serial_failed):
                     statistic, p_value = f_value, p_group
-                if p_group < alpha and icc > _CLUSTERED:
+                if cluster_failed:
                     failed.append(f'rows of a group are correlated ({text})')
         if not found:
             return self._verdict(
@@ -917,9 +921,21 @@ class ParallelTrends(conditions.Assumption):
                 technique, self.pretested_by, None,
                 'needs the "time" and "treatment" columns and a label to test')
         rows = _real_rows(item)
+        treatment_values = item.data.loc[rows, treatment]
+        numeric_treatment = pd.to_numeric(treatment_values, errors = 'coerce')
+        if (
+            numeric_treatment.isna().all()
+            and not treatment_values.isna().all()):
+            # Map non-numeric binary treatments to 0/1 while preserving NaNs.
+            unique = list(treatment_values.dropna().unique())
+            if len(unique) == 2:  # noqa: PLR2004
+                with contextlib.suppress(TypeError):
+                    unique = sorted(unique)
+                numeric_treatment = treatment_values.map(
+                    {unique[0]: 0.0, unique[1]: 1.0})
         result = pretrend_test(
             pd.to_numeric(item.data.loc[rows, time], errors = 'coerce'),
-            pd.to_numeric(item.data.loc[rows, treatment], errors = 'coerce'),
+            numeric_treatment,
             pd.to_numeric(item.y.loc[rows], errors = 'coerce'))
         if result is None:
             return self._verdict(
@@ -1197,9 +1213,11 @@ class ProportionalOdds(conditions.Assumption):
                 technique, self.pretested_by, None,
                 'is only tested for three or more ordered classes')
         rows = _auto().profiled_rows(item)
-        frame = _numeric_features(item, rows).join(
-            item.y.loc[rows].rename('__label__')).dropna()
-        label = frame.pop('__label__')
+        x_frame = _numeric_features(item, rows).reset_index(drop = True)
+        y_series = item.y.loc[rows].reset_index(drop = True)
+        complete = x_frame.notna().all(axis = 1) & y_series.notna()
+        frame = x_frame.loc[complete]
+        label = y_series.loc[complete]
         dtype = item.y.dtype
         order = (
             list(dtype.categories)
@@ -1319,16 +1337,26 @@ def box_tidwell_test(
     stats = importlib.import_module('scipy.stats')
     linear_model = importlib.import_module('sklearn.linear_model')
     metrics = importlib.import_module('sklearn.metrics')
-    varied = x.loc[:, x.std() > 0]
-    positive = [
-        c for c in varied.columns
-        if (varied[c] > 0).all() and varied[c].nunique() > 2]  # noqa: PLR2004
-    if not positive or y.nunique() != 2:  # noqa: PLR2004
+    numeric = x.replace([np.inf, -np.inf], np.nan)
+    complete = numeric.notna().all(axis = 1) & y.notna()
+    numeric = numeric.loc[complete]
+    y = y.loc[complete]
+    if numeric.empty or y.nunique() != 2:  # noqa: PLR2004
+        return None
+    varied = numeric.loc[:, numeric.std() > 0]
+    continuous = [
+        c for c in varied.columns if varied[c].nunique() > 2]  # noqa: PLR2004
+    if not continuous:
         return None
     codes = (y == sorted(y.unique())[1]).astype(int).to_numpy()
     base_terms = _standardized(varied.to_numpy(dtype = float))
-    added = varied[positive].to_numpy(dtype = float)
-    added = _standardized(added * np.log(added))
+    shifted = varied[continuous].to_numpy(dtype = float).copy()
+    lows = shifted.min(axis = 0)
+    needs_shift = lows <= 0
+    if needs_shift.any():
+        shifted[:, needs_shift] = (
+            shifted[:, needs_shift] - lows[needs_shift] + 1.0)
+    added = _standardized(shifted * np.log(shifted))
     likelihoods = []
     for design in (base_terms, np.column_stack([base_terms, added])):
         model = linear_model.LogisticRegression(C = 1e10, max_iter = 1000)
@@ -1342,7 +1370,7 @@ def box_tidwell_test(
     if -null < 1e-6:  # noqa: PLR2004
         return None
     statistic = max(2 * (full - null), 0.0)
-    p_value = float(stats.chi2.sf(statistic, len(positive)))
+    p_value = float(stats.chi2.sf(statistic, len(continuous)))
     return float(statistic), p_value, float((full - null) / -null)
 
 
@@ -1373,13 +1401,15 @@ def brant_test(
     values = np.asarray(x, dtype = float)
     values = _standardized(values[:, values.std(axis = 0) > 0])
     rows, width = values.shape
-    cutoffs = int(codes.max()) if len(codes) else 0
+    compact = np.unique(codes, return_inverse = True)[1] if len(codes) else (
+        np.asarray([], dtype = int))
+    cutoffs = int(compact.max()) if len(compact) else 0
     if width == 0 or cutoffs < 2 or rows <= width + cutoffs:  # noqa: PLR2004
         return None
     design = np.column_stack([np.ones(rows), values])
     slopes, chances = [], []
     for cutoff in range(cutoffs):
-        above = (codes > cutoff).astype(int)
+        above = (compact > cutoff).astype(int)
         if above.min() == above.max():
             return None
         model = linear_model.LogisticRegression(C = 1e10, max_iter = 1000)
@@ -1396,7 +1426,8 @@ def brant_test(
     for first in range(cutoffs):
         for second in range(first, cutoffs):
             # Being above the higher cutoff means being above the lower one.
-            weights = chances[second] - chances[first] * chances[second]
+            weights = np.clip(
+                chances[second] - chances[first] * chances[second], 0.0, None)
             block = (
                 inverses[first] @ (design * weights[:, None]).T @ design
                 @ inverses[second])[1:, 1:]
@@ -1414,10 +1445,15 @@ def brant_test(
             -np.eye(width))
     stacked = np.concatenate(slopes)
     differences = contrasts @ stacked
-    statistic = float(
-        differences @ np.linalg.pinv(contrasts @ covariance @ contrasts.T)
-        @ differences)
-    freedom = (cutoffs - 1) * width
+    contrast_cov = contrasts @ covariance @ contrasts.T
+    contrast_cov = 0.5 * (contrast_cov + contrast_cov.T)
+    eigenvalues, eigenvectors = np.linalg.eigh(contrast_cov)
+    positive_eigs = np.clip(eigenvalues, 0.0, None)
+    threshold = max(positive_eigs.max(initial = 0.0) * 1e-10, 1e-12)
+    inv_eigs = np.where(positive_eigs > threshold, 1.0 / positive_eigs, 0.0)
+    contrast_inv = (eigenvectors * inv_eigs) @ eigenvectors.T
+    statistic = max(float(differences @ contrast_inv @ differences), 0.0)
+    freedom = int((positive_eigs > threshold).sum()) or (cutoffs - 1) * width
     spread = np.ptp(np.vstack(slopes), axis = 0)
     return (
         statistic, float(stats.chi2.sf(statistic, freedom)),
@@ -1450,12 +1486,13 @@ def breusch_pagan_test(
     squared = residuals[complete] ** 2
     features = _standardized(np.asarray(x[complete], dtype = float))
     design = _design(np.column_stack([features, features ** 2]))
-    rows, columns = design.shape
-    if columns < 2 or rows <= columns + 1:  # noqa: PLR2004
+    rows = design.shape[0]
+    rank = int(np.linalg.matrix_rank(design))
+    if rank < 2 or rows <= rank + 1:  # noqa: PLR2004
         return None
     share = _r_squared(design, squared)
     statistic = rows * share
-    return float(statistic), float(stats.chi2.sf(statistic, columns - 1)), share
+    return float(statistic), float(stats.chi2.sf(statistic, rank - 1)), share
 
 
 def clustering_test(
@@ -1560,16 +1597,18 @@ def first_stage_test(
     restricted = _design(others)
     full = _design(np.column_stack([others, np.asarray(
         instruments, dtype = float).reshape(len(y), -1)]))
-    rows, columns = full.shape
-    count = columns - restricted.shape[1]
-    if count < 1 or rows <= columns + 1:
+    rows = full.shape[0]
+    rank_full = int(np.linalg.matrix_rank(full))
+    rank_restricted = int(np.linalg.matrix_rank(restricted))
+    count = rank_full - rank_restricted
+    if count < 1 or rows <= rank_full + 1:
         return None
     left = _residual_sum(full, y)
     before = _residual_sum(restricted, y)
     if left <= 0:
         return np.inf, 0.0
-    f_value = ((before - left) / count) / (left / (rows - columns))
-    return float(f_value), float(stats.f.sf(f_value, count, rows - columns))
+    f_value = ((before - left) / count) / (left / (rows - rank_full))
+    return float(f_value), float(stats.f.sf(f_value, count, rows - rank_full))
 
 
 def little_test(x: np.ndarray) -> tuple[float, float, int] | None:
@@ -1590,9 +1629,14 @@ def little_test(x: np.ndarray) -> tuple[float, float, int] | None:
 
     """
     stats = importlib.import_module('scipy.stats')
-    values = np.asarray(x, dtype = float)
+    values = np.asarray(x, dtype = float).copy()
+    values[~np.isfinite(values)] = np.nan
     observed = ~np.isnan(values)
     values = values[:, observed.sum(axis = 0) > 1]
+    if values.shape[1] == 0:
+        return None
+    varied = np.nanstd(values, axis = 0) > 0
+    values = values[:, varied]
     values = values[~np.isnan(values).all(axis = 1)]
     rows, width = values.shape
     if width == 0 or rows <= width + 1:
@@ -1600,16 +1644,18 @@ def little_test(x: np.ndarray) -> tuple[float, float, int] | None:
     mean, covariance = _moments(values)
     patterns, codes = _patterns(values)
     statistic = 0.0
-    freedom = -width
+    freedom = -int(np.linalg.matrix_rank(covariance))
     for position, pattern in enumerate(patterns):
         seen = np.flatnonzero(pattern)
         if not len(seen):
             continue
         group = values[codes == position][:, seen]
         difference = group.mean(axis = 0) - mean[seen]
-        inverse = np.linalg.pinv(covariance[np.ix_(seen, seen)])
-        statistic += len(group) * float(difference @ inverse @ difference)
-        freedom += len(seen)
+        sub = covariance[np.ix_(seen, seen)]
+        inverse = np.linalg.pinv(sub, rcond = 1e-6)
+        statistic += max(
+            0.0, len(group) * float(difference @ inverse @ difference))
+        freedom += int(np.linalg.matrix_rank(sub, tol = 1e-6))
     if freedom <= 0:
         return None
     return statistic, float(stats.chi2.sf(statistic, freedom)), freedom
@@ -1765,8 +1811,9 @@ def reset_test(
     """
     stats = importlib.import_module('scipy.stats')
     design = _design(x)
-    rows, columns = design.shape
-    if rows <= columns + 3:
+    rows = design.shape[0]
+    rank_base = int(np.linalg.matrix_rank(design))
+    if rows <= rank_base + 3:
         return None
     coefficients = np.linalg.lstsq(design, y, rcond = None)[0]
     fitted = design @ coefficients
@@ -1776,12 +1823,17 @@ def reset_test(
         return None
     scaled = (fitted - fitted.mean()) / spread
     larger = np.column_stack([design, scaled ** 2, scaled ** 3])
+    rank_full = int(np.linalg.matrix_rank(larger))
+    added = rank_full - rank_base
+    if added < 1 or rows <= rank_full:
+        return None
     coefficients = np.linalg.lstsq(larger, y, rcond = None)[0]
     left = float(((y - larger @ coefficients) ** 2).sum())
-    freedom = rows - columns - 2
-    f_value = ((remaining - left) / 2) / (left / freedom) if left > 0 else (
-        np.inf)
-    p_value = float(stats.f.sf(f_value, 2, freedom))
+    freedom = rows - rank_full
+    f_value = (
+        ((remaining - left) / added) / (left / freedom) if left > 0
+        else np.inf)
+    p_value = float(stats.f.sf(f_value, added, freedom))
     return float(f_value), p_value, (remaining - left) / remaining
 
 
@@ -1813,9 +1865,10 @@ def schoenfeld_test(
     values, ranks = values[events], stats.rankdata(np.asarray(times)[events])
     if len(values) < 3:  # noqa: PLR2004
         return []
+    ranks_vary = float(np.std(ranks)) > 0
     found = []
     for column in values.T:
-        if column.std() == 0:
+        if column.std() == 0 or not ranks_vary:
             found.append((0.0, 0.0, 1.0))
             continue
         correlation = float(np.corrcoef(column, ranks)[0, 1])
@@ -2108,9 +2161,10 @@ def _standardized(values: np.ndarray) -> np.ndarray:
         The standardized columns (a column that does not vary is all 0s).
 
     """
-    spread = values.std(axis = 0)
-    spread[spread == 0] = 1.0
-    return (values - values.mean(axis = 0)) / spread
+    array = np.asarray(values, dtype = float)
+    spread = np.asarray(array.std(axis = 0), dtype = float)
+    spread = np.where(spread == 0, 1.0, spread)
+    return np.asarray((array - array.mean(axis = 0)) / spread, dtype = float)
 
 
 def _test_linearity(
@@ -2136,9 +2190,11 @@ def _test_linearity(
     if found.task == 'classify' and found.classes != 2:  # noqa: PLR2004
         return 'is only tested for a regressed label or two classes'
     rows = _auto().profiled_rows(item)
-    x = _numeric_features(item, rows)
-    frame = x.join(item.y.loc[rows].rename('__label__')).dropna()
-    label = frame.pop('__label__')
+    x = _numeric_features(item, rows).reset_index(drop = True)
+    y = item.y.loc[rows].reset_index(drop = True)
+    complete = x.notna().all(axis = 1) & y.notna()
+    frame = x.loc[complete]
+    label = y.loc[complete]
     if frame.empty or not frame.shape[1]:
         return 'has no numeric features to test'
     if found.task == 'regress':

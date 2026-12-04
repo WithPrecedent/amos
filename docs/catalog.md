@@ -183,6 +183,7 @@ Every model has a pipeline of its own for each task that it can do. The
 | [`helmert`][amos.encoders.Helmert] | <code>category_encoders.<wbr>HelmertEncoder</code> | Compares each category to the mean of the categories before it. |
 | [`james_stein`][amos.encoders.JamesStein] | <code>category_encoders.<wbr>JamesSteinEncoder</code> | Target encoding shrunk toward the overall mean (James-Stein). |
 | [`leave_one_out`][amos.encoders.LeaveOneOut] | <code>category_encoders.<wbr>LeaveOneOutEncoder</code> | Target encoding that leaves out each row's own label. |
+| [`logit_encode`][amos.encoders.LogitEncode] | <code>logit_encode.<wbr>LogitEncoder</code> | Replaces each category with a value from a logit model of the label. |
 | [`m_estimate`][amos.encoders.MEstimate] | <code>category_encoders.<wbr>MEstimateEncoder</code> | Target encoding shrunk toward the overall mean by m rows. |
 | [`min_hash`][amos.encoders.MinHash] | <code>skrub.<wbr>MinHashEncoder</code> | Encodes messy text by hashing its substrings, which is fast and robust. |
 | [`one_hot`][amos.encoders.OneHot] | <code>sklearn.<wbr>preprocessing.<wbr>OneHotEncoder</code> | Makes a column of 0s and 1s for each category (dummy variables). |

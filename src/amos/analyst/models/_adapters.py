@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import itertools
+import re
 import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, cast
@@ -66,7 +68,7 @@ _INDEPENDENT: frozenset[str] = frozenset({
     'zero_inflated_poisson'})
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq = False)
 class Statsmodel:
     """Adapts a statsmodels regression to the scikit-learn interface.
 
@@ -639,8 +641,26 @@ class Statsmodel:
             return f'{self.family} {self.kind}'
         return self.kind
 
+    @property
+    def _estimator_type(self) -> str:
+        """Returns the kind of estimator, for scikit-learn before 1.6."""
+        return 'classifier' if self._is_classifier else 'regressor'
 
-@dataclasses.dataclass
+    @property
+    def _is_classifier(self) -> bool:
+        """Returns whether this statsmodels kind classifies."""
+        return self.output in {'binary', 'classes'}
+
+    def score(self, x: pd.DataFrame, y: pd.Series) -> float:
+        """Returns the accuracy of a classifier or the R² of a regression."""
+        return _score(self.predict(x), y, classify = self._is_classifier)
+
+    def __sklearn_tags__(self) -> Any:
+        """Returns scikit-learn's tags for a classifier or regressor."""
+        return _estimator_tags(classify = self._is_classifier)
+
+
+@dataclasses.dataclass(eq = False)
 class FixedEffects:
     """Adapts a pyfixest regression to the scikit-learn interface.
 
@@ -698,13 +718,20 @@ class FixedEffects:
 
     @property
     def coef_(self) -> np.ndarray:
-        """Returns the coefficients of the features."""
-        return np.asarray(self.coefficients()['coefficient'])
+        """Returns the coefficients aligned with `feature_names_in_`."""
+        table = self.coefficients()
+        aligned = table['coefficient'].reindex(list(self.feature_names_in_))
+        return np.asarray(aligned.fillna(value = 0.0), dtype = float)
 
     @property
     def is_binary(self) -> bool:
         """Returns whether the model classifies two classes."""
         return self.family in {'logit', 'probit'}
+
+    @property
+    def _estimator_type(self) -> str:
+        """Returns the kind of estimator, for scikit-learn before 1.6."""
+        return 'classifier' if self.is_binary else 'regressor'
 
     """ Public Methods """
 
@@ -834,6 +861,10 @@ class FixedEffects:
         values = self._response(x)
         return np.column_stack([1 - values, values])
 
+    def score(self, x: pd.DataFrame, y: pd.Series) -> float:
+        """Returns the accuracy of a classifier or the R² of a regression."""
+        return _score(self.predict(x), y, classify = self.is_binary)
+
     def set_params(self, **parameters: Any) -> FixedEffects:
         """Sets parameters, as scikit-learn expects.
 
@@ -847,6 +878,10 @@ class FixedEffects:
         for key, value in parameters.items():
             setattr(self, key, value)
         return self
+
+    def __sklearn_tags__(self) -> Any:
+        """Returns scikit-learn's tags for a classifier or regressor."""
+        return _estimator_tags(classify = self.is_binary)
 
     """ Private Methods """
 
@@ -962,7 +997,7 @@ class FixedEffects:
         return [f'amos_x{n}' for n in range(len(self.feature_names_in_))]
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq = False)
 class ProportionalHazards:
     """Adapts statsmodels' Cox regression to the scikit-learn interface.
 
@@ -1090,15 +1125,23 @@ class ProportionalHazards:
             The expected times.
 
         """
-        features = self._features(x).astype(float).to_numpy()
+        features = (
+            x[list(self.feature_names_in_)].astype(float).to_numpy()
+            if self.feature_names_in_ is not None
+            else self._features(x).astype(float).to_numpy())
         times, hazards, _ = self.results.baseline_cumulative_hazard[0]
         end = np.max(self.results.model.endog)
         # The survival curves are steps that start at 1 and drop at each time
         # with an event in the training rows.
         widths = np.diff(np.concatenate([[0.0], times, [end]]))
-        risks = np.exp(features @ np.asarray(self.results.params))
+        linear = np.clip(features @ np.asarray(self.results.params), -500, 500)
+        risks = np.exp(linear)
         survival = np.exp(-np.outer(risks, np.concatenate([[0.0], hazards])))
-        return survival @ widths
+        return np.asarray(survival @ widths, dtype = float)
+
+    def score(self, x: pd.DataFrame, y: pd.Series) -> float:
+        """Returns the R² of predicted expected times."""
+        return _score(self.predict(x), y, classify = False)
 
     def set_params(self, **parameters: Any) -> ProportionalHazards:
         """Sets parameters, as scikit-learn expects.
@@ -1113,6 +1156,15 @@ class ProportionalHazards:
         for key, value in parameters.items():
             setattr(self, key, value)
         return self
+
+    @property
+    def _estimator_type(self) -> str:
+        """Returns the kind of estimator, for scikit-learn before 1.6."""
+        return 'regressor'
+
+    def __sklearn_tags__(self) -> Any:
+        """Returns scikit-learn's tags for a regressor."""
+        return _estimator_tags(classify = False)
 
     """ Private Methods """
 
@@ -1260,12 +1312,16 @@ class GaussianProcessBoosting:
                 target,
                 f'a GPBoost model with the {self.likelihood!r} likelihood')
         seed = self.parameters.get('random_state')
-        self.gp_model_ = gpboost.GPModel(
-            likelihood = self.likelihood,
-            cov_function = self.cov_function,
-            seed = seed if isinstance(seed, int) else 0,
+        seed_value = (
+            int(seed) if isinstance(seed, int | np.integer)
+            and not isinstance(seed, bool | np.bool_) else 0)
+        gp_kwargs = {
+            'likelihood': self.likelihood,
+            'cov_function': self.cov_function,
+            'seed': seed_value,
             **self._random_effects(x),
-            **(self.gp_parameters or {}))
+            **(self.gp_parameters or {})}
+        self.gp_model_ = gpboost.GPModel(**gp_kwargs)
         tool = (
             gpboost.GPBoostClassifier if self.is_classifier
             else gpboost.GPBoostRegressor)
@@ -1501,7 +1557,7 @@ _BAMBI_CLASSIFIERS: frozenset[str] = frozenset({'bernoulli'})
 _UNSEEN: str = '__amos_unseen_group__'
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq = False)
 class BayesianMixedModel:
     """Adapts Bambi's Bayesian (mixed) regressions to scikit-learn.
 
@@ -1586,8 +1642,11 @@ class BayesianMixedModel:
 
     @property
     def coef_(self) -> np.ndarray:
-        """Returns the posterior means of the common coefficients."""
-        return np.asarray(self.coefficients()['coefficient'])
+        """Returns the posterior means of the common feature coefficients."""
+        table = self.coefficients()
+        if 'const' in table.index and self.formula is None:
+            table = table.drop(index = 'const')
+        return np.asarray(table['coefficient'])
 
     @property
     def is_classifier(self) -> bool:
@@ -1629,9 +1688,10 @@ class BayesianMixedModel:
             if not levels:
                 rows[label] = draws[:, 0]
                 continue
-            for position, level in enumerate(
-                np.asarray(values[levels[0]]).ravel()):
-                rows[f'{label}[{level}]'] = draws[:, position]
+            coords = [np.asarray(values[dim]).ravel() for dim in levels]
+            for position, combo in enumerate(itertools.product(*coords)):
+                tag = ', '.join(str(part) for part in combo)
+                rows[f'{label}[{tag}]'] = draws[:, position]
         return _posterior_table(rows)
 
     def fit(self, x: pd.DataFrame, y: pd.Series) -> BayesianMixedModel:
@@ -1849,8 +1909,12 @@ class BayesianMixedModel:
         """
         if self.formula is not None:
             return name
-        for position, group in enumerate(self._groups()):
-            name = name.replace(f'amos_g{position}', str(group))
+        groups = self._groups()
+        name = re.sub(
+            r'\bamos_g(\d+)\b',
+            lambda m: str(groups[int(m.group(1))])
+            if int(m.group(1)) < len(groups) else m.group(0),
+            name)
         if name.startswith('amos_x') and name[6:].isdigit():
             return str(self.feature_names_in_[int(name[6:])])
         return name
@@ -1926,7 +1990,7 @@ _BART_LIKELIHOODS: dict[str, str] = {
     'poisson': 'exp'}
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq = False)
 class BayesianAdditiveTrees:
     """Adapts PyMC's Bayesian additive regression trees (BART) to scikit-learn.
 
@@ -2045,7 +2109,9 @@ class BayesianAdditiveTrees:
                 'mu', features, target,
                 m = self.m, alpha = self.alpha, beta = self.beta)
             if self.likelihood == 'normal':
-                sigma = pm.HalfNormal('sigma', float(np.std(target)) or 1.0)
+                spread = float(np.nanstd(target))
+                scale = spread if np.isfinite(spread) and spread > 0 else 1.0
+                sigma = pm.HalfNormal('sigma', scale)
                 pm.Normal('y', trees, sigma, observed = target)
             elif self.likelihood == 'bernoulli':
                 pm.Bernoulli('y', logit_p = trees, observed = target)
@@ -2183,7 +2249,7 @@ class BayesianAdditiveTrees:
             special = importlib.import_module('scipy.special')
             sums = special.expit(sums)
         elif link == 'exp':
-            sums = np.exp(sums)
+            sums = np.exp(np.clip(sums, -500.0, 500.0))
         return np.asarray(sums.mean(axis = 0), dtype = float)
 
     """ Dunder Methods """
@@ -2270,14 +2336,28 @@ def _collinear(exog: pd.DataFrame, rows: int = 250000) -> list[str]:
         # With mode "r", NumPy returns only the factor, not a `QRResult`.
         factor = cast(
             'np.ndarray', np.linalg.qr(np.vstack([factor, block]), mode = 'r'))
-    distances = np.zeros(width)
-    diagonal = np.abs(np.diagonal(factor))
-    distances[:len(diagonal)] = diagonal
     singular = np.linalg.svd(factor, compute_uv = False)
     largest = singular.max() if singular.size else 0.0
     tolerance = largest * max(count, width) * np.finfo(float).eps
-    pairs = zip(exog.columns, distances, strict = True)
-    return [str(name) for name, distance in pairs if distance <= tolerance]
+    # Modified Gram-Schmidt on the compact R factor (preserving exact inner
+    # products R^T R = X^T X) identifies each column that is a linear
+    # combination of preceding columns without letting an early zero or
+    # collinear column corrupt subsequent independent columns.
+    basis: list[np.ndarray] = []
+    collinear: list[str] = []
+    for position, name in enumerate(exog.columns):
+        if squares[position] == 0:
+            collinear.append(str(name))
+            continue
+        vec = factor[:, position].copy()
+        for unit in basis:
+            vec = vec - float(np.dot(unit, vec)) * unit
+        norm = float(np.linalg.norm(vec))
+        if norm <= tolerance:
+            collinear.append(str(name))
+        else:
+            basis.append(vec / norm)
+    return collinear
 
 
 def _estimator_tags(*, classify: bool) -> Any:

@@ -6,6 +6,8 @@ Contents:
         classes.
     search_folds: the folds of a search, which keep the rows of each group
         together.
+    _AMOS_SCORERS: the scikit-learn scorer of each `amos` metric name that a
+        search can use as its "scoring".
 
 """
 
@@ -149,14 +151,25 @@ class Model(base.Operation, abc.ABC):
             k: v for k, v in kwargs.items()
             if k not in base._MODEL_SPECIFIC_GENRES}
         task = self._check_task(item)
-        scoring = scoring or utilities.default_scorer(task)
+        scoring = _resolve_scorer(scoring or utilities.default_scorer(task))
         extras = self._extra_columns(item, kwargs)
         self._check_features(item, extras)
         path = self._choose_tool(task)
         tool = utilities.import_tool(path)
-        fixed, space = (
-            (kwargs, {}) if search is None
-            else utilities.search_space(kwargs, search))
+        space: dict[str, Any]
+        if search is None:
+            fixed, space = kwargs, {}
+        else:
+            # Column parameters (such as `groups`, `coordinates`, or
+            # `fixed_effects`) and list-valued structural parameters are fixed,
+            # not hyperparameter search dimensions.
+            non_search = set(self.column_parameters) | {
+                'cat_features', 'hidden_layer_sizes'}
+            pinned = {k: v for k, v in kwargs.items() if k in non_search}
+            searchable = {
+                k: v for k, v in kwargs.items() if k not in non_search}
+            fixed_part, space = utilities.search_space(searchable, search)
+            fixed = {**fixed_part, **pinned}
         space = utilities.accepted_parameters(tool, space)
         columns = [c for c in item.features if c not in extras] + extras
         y = item.y_train
@@ -184,22 +197,26 @@ class Model(base.Operation, abc.ABC):
         except Exception as error:
             if not gpu:
                 raise
+            estimator = fit(gpu = False)
             warnings.warn(
                 f'{self.name!r} could not be fitted on the GPU, so it was '
                 f'fitted on the CPU instead: {error}',
                 category = base.AmosWarning,
                 stacklevel = 2)
-            estimator = fit(gpu = False)
         item.model = estimator
         self._predict(item, estimator, task, columns)
         if hasattr(estimator, 'coefficients'):
             item.tables[f'{self.name}_coefficients'] = estimator.coefficients()
+        recorded_params = utilities.parameters_of(
+            estimator.estimator if isinstance(estimator, LabelCoded)
+            else estimator)
         item.record(
             self.name,
             role = 'model',
+            kind = self._namify(),
             tool = utilities.describe_tool(path),
             task = task,
-            parameters = utilities.parameters_of(estimator),
+            parameters = recorded_params,
             search = search,
             rows = len(x))
         return item
@@ -410,7 +427,7 @@ class Model(base.Operation, abc.ABC):
         rows = item.y_test.index if item.is_split else item.data.index
         x = item.data.loc[rows, list(columns)]
         item.predictions = pd.Series(
-            np.asarray(estimator.predict(x)),
+            np.asarray(estimator.predict(x)).ravel(),
             index = x.index,
             name = item.label)
         item.probabilities = None
@@ -536,16 +553,20 @@ class Model(base.Operation, abc.ABC):
         optuna = utilities.import_tool('optuna')
         integration = utilities.import_tool('optuna_integration')
         # Optuna reports every trial unless it is told to report only
-        # warnings.
+        # warnings; restore the previous verbosity on exit.
+        previous = optuna.logging.get_verbosity()
         optuna.logging.set_verbosity(optuna.logging.WARNING)
-        searcher = integration.OptunaSearchCV(
-            estimator,
-            space,
-            n_trials = n_iter,
-            cv = cv,
-            scoring = scoring,
-            random_state = item.seed)
-        searcher.fit(x, y)
+        try:
+            searcher = integration.OptunaSearchCV(
+                estimator,
+                space,
+                n_trials = n_iter,
+                cv = cv,
+                scoring = scoring,
+                random_state = item.seed)
+            searcher.fit(x, y)
+        finally:
+            optuna.logging.set_verbosity(previous)
         trials = searcher.trials_dataframe()
         results = pd.DataFrame({
             f'param_{c.removeprefix("params_")}': trials[c]
@@ -554,7 +575,8 @@ class Model(base.Operation, abc.ABC):
         if 'user_attrs_std_test_score' in trials.columns:
             results['std_test_score'] = trials['user_attrs_std_test_score']
         results['rank_test_score'] = results['mean_test_score'].rank(
-            ascending = False, method = 'min').astype(int)
+            ascending = False, method = 'min', na_option = 'bottom').astype(
+                'Int64')
         item.tables[f'{self.name}_search'] = results.sort_values(
             'rank_test_score')
         return searcher.best_estimator_
@@ -751,11 +773,20 @@ def search_folds(
     equal size for a regression. A row with a missing group is a group of its
     own.
 
+    Without groups, the rows are shuffled into folds with the dataset's
+    `seed` (stratified by class for a classifier), so a search is the same
+    each time it runs. Rows that a sampler made up (`synthetic`) are never
+    used to score a candidate: they are left out of each fold's test rows,
+    and a fold with no other test rows is dropped.
+
     Wraps:
         - [`sklearn.model_selection.StratifiedGroupKFold`](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.StratifiedGroupKFold.html)
-          from scikit-learn, for a classifier.
+          from scikit-learn, for a classifier with groups.
         - [`sklearn.model_selection.GroupKFold`](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupKFold.html)
-          from scikit-learn, for a regression.
+          from scikit-learn, for a regression with groups.
+        - [`sklearn.model_selection.StratifiedKFold`](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.StratifiedKFold.html)
+          and [`sklearn.model_selection.KFold`](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.KFold.html)
+          from scikit-learn, without groups.
 
     Args:
         item: the dataset being modeled.
@@ -764,26 +795,95 @@ def search_folds(
         cv: number of cross-validation folds.
 
     Returns:
-        `cv`, if the dataset has no groups, or else the training and test
-            positions of each fold.
+        `cv`, if the dataset has no groups, no seed, and no synthetic rows,
+            or else the training and test positions of each fold.
 
     """
-    if not item.groups:
-        return cv
     model_selection = importlib.import_module('sklearn.model_selection')
-    groups = item.data.loc[x.index, item.groups[0]].astype(object)
-    missing = groups.isna()
-    groups[missing] = [f'__row__{label}' for label in groups.index[missing]]
-    codes = pd.factorize(groups)[0]
-    if item.task == 'classify':
-        splitter = model_selection.StratifiedGroupKFold(
-            n_splits = cv, shuffle = True, random_state = item.seed)
+    synthetic = (
+        x.index.isin(item.synthetic) if len(item.synthetic) > 0
+        else np.zeros(len(x), dtype = bool))
+    if not item.groups:
+        if not synthetic.any() and item.seed is None:
+            return cv
+        if item.task == 'classify':
+            splitter: Any = model_selection.StratifiedKFold(
+                n_splits = cv, shuffle = True, random_state = item.seed)
+        else:
+            splitter = model_selection.KFold(
+                n_splits = cv, shuffle = True, random_state = item.seed)
+        folds = list(splitter.split(x, y))
     else:
-        splitter = model_selection.GroupKFold(n_splits = cv)
-    return list(splitter.split(x, y, codes))
+        groups = item.data.loc[x.index, item.groups[0]].astype(object)
+        missing = groups.isna()
+        groups[missing] = [f'__row__{label}' for label in groups.index[missing]]
+        codes = pd.factorize(groups)[0]
+        if item.task == 'classify':
+            splitter = model_selection.StratifiedGroupKFold(
+                n_splits = cv, shuffle = True, random_state = item.seed)
+        else:
+            splitter = model_selection.GroupKFold(n_splits = cv)
+        folds = list(splitter.split(x, y, codes))
+    if synthetic.any():
+        # Never validate a hyperparameter candidate on synthetic rows.
+        cleaned = [
+            (train, test[~synthetic[test]]) for train, test in folds
+            if (~synthetic[test]).any()]
+        if cleaned:
+            return cleaned
+    return folds
 
 
 """ Private Functions """
+
+
+# The scikit-learn scorer of each `amos` metric name. Scorers of errors are
+# negated ("neg_..."), since scikit-learn's searches keep the highest score,
+# and the scorers of classes average over the classes (macro or
+# one-vs-rest), so they work for any number of classes.
+_AMOS_SCORERS: dict[str, str] = {
+    'accuracy': 'accuracy',
+    'average_precision': 'average_precision',
+    'balanced_accuracy': 'balanced_accuracy',
+    'brier': 'neg_brier_score',
+    'explained_variance': 'explained_variance',
+    'f1': 'f1_macro',
+    'log_loss': 'neg_log_loss',
+    'mae': 'neg_mean_absolute_error',
+    'mape': 'neg_mean_absolute_percentage_error',
+    'matthews': 'matthews_corrcoef',
+    'mse': 'neg_mean_squared_error',
+    'precision': 'precision_macro',
+    'r2': 'r2',
+    'recall': 'recall_macro',
+    'rmse': 'neg_root_mean_squared_error',
+    'roc_auc': 'roc_auc_ovr'}
+
+
+def _resolve_scorer(scoring: Any) -> Any:
+    """Translates an `amos` metric name into a scikit-learn scorer.
+
+    "concordance" becomes a scorer made from `concordance_index`, and the
+    other names in `_AMOS_SCORERS` become the names of their scikit-learn
+    scorers. Anything else (the name of a scikit-learn scorer, or a scorer
+    or other callable) is returned as it is, for scikit-learn to check.
+
+    Args:
+        scoring: the name of an `amos` metric or of a scikit-learn scorer,
+            or a scorer.
+
+    Returns:
+        The scorer, or the name of the scikit-learn scorer, to search with.
+
+    """
+    if not isinstance(scoring, str):
+        return scoring
+    if scoring == 'concordance':
+        sklearn_metrics = importlib.import_module('sklearn.metrics')
+        core_metrics = importlib.import_module('amos.core.metrics')
+        return sklearn_metrics.make_scorer(
+            core_metrics.concordance_index, greater_is_better = True)
+    return _AMOS_SCORERS.get(scoring, scoring)
 
 
 def _is_numbered(classes: list[Any]) -> bool:
@@ -796,6 +896,13 @@ def _is_numbered(classes: list[Any]) -> bool:
         Whether the classes are numbered from 0 without gaps.
 
     """
+    if not classes:
+        return False
+    if any(
+        isinstance(c, str | bytes | bool | np.bool_)
+        or not isinstance(c, int | np.integer | float | np.floating)
+        for c in classes):
+        return False
     try:
         return [int(c) for c in classes] == list(range(len(classes))) and all(
             float(c) == int(c) for c in classes)

@@ -42,9 +42,10 @@ def _settings() -> dict[str, Any]:
 
 
 @pytest.fixture
-def project(tmp_path: pathlib.Path) -> amos.Project:
+def project(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> amos.Project:
     """An applied project whose experiment has four branches."""
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     return amos.Project.create(_settings(), item = make_numeric(), id = 'run')
 
 
@@ -259,8 +260,8 @@ def test_branches_that_are_gone_leave_the_final_model(
 
 
 def test_the_only_branch_left_is_named_by_its_model(
-    tmp_path: pathlib.Path) -> None:
-    os.chdir(tmp_path)
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     settings = _settings()
     settings['general']['conserve_memory'] = True
     settings['analyst']['steps'] = 'split, scale, model, validator'

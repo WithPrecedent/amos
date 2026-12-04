@@ -31,3 +31,15 @@ def test_date_parts_lets_models_use_dates(mixed: amos.Dataset) -> None:
     assert mixed.dates == []
     assert 'joined_year' in mixed.numerics
     assert mixed.history[-1]['columns'] == ['joined']
+
+
+def test_logit_encode_makes_a_column_for_each_other_class() -> None:
+    requires('logit_encode')
+    dataset = split_mixed()
+    classes = len(dataset.classes)
+    amos.encoders.LogitEncode(
+        parameters = {'encoding': 'marginal_effect'}).apply(dataset)
+    created = dataset.history[-1]['created']
+    assert dataset.history[-1]['technique'] == 'logit_encode'
+    assert len(created) == (1 if classes == 2 else classes - 1)  # noqa: PLR2004
+    assert dataset.data[created].notna().all().all()

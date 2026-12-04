@@ -133,13 +133,14 @@ class Metric(chrisjen.Criteria, abc.ABC):
                 f'the task is {item.task!r}'
             )
             raise ValueError(message)
-        y_true, y_score = self._observed(item)
+        parameters = self._prepare(
+            item, {**{str(k): v for k, v in self.parameters.items()}, **kwargs})
+        y_true, y_score = self._observed(item, pos_label = parameters.get(
+            'pos_label'))
         if self.contents is None:
             message = f'{self.name!r} has no scoring function in contents'
             raise NotImplementedError(message)
         tool = utilities.import_tool(self.contents)
-        parameters = self._prepare(
-            item, {**{str(k): v for k, v in self.parameters.items()}, **kwargs})
         arguments = utilities.accepted_parameters(tool, parameters)
         return float(tool(y_true, y_score, **arguments))
 
@@ -160,11 +161,15 @@ class Metric(chrisjen.Criteria, abc.ABC):
 
     """ Private Methods """
 
-    def _observed(self, item: base.Dataset) -> tuple[pd.Series, Any]:
+    def _observed(
+        self,
+        item: base.Dataset,
+        pos_label: Any = None) -> tuple[pd.Series, Any]:
         """Returns the true labels and the predictions to score.
 
         Args:
             item: the dataset to score.
+            pos_label: positive class override, if any.
 
         Raises:
             ValueError: if there are no predictions (or no probabilities, for
@@ -189,6 +194,8 @@ class Metric(chrisjen.Criteria, abc.ABC):
             )
             raise ValueError(message)
         if item.probabilities.shape[1] == 2:  # noqa: PLR2004
+            if pos_label is not None and pos_label in item.probabilities.columns:
+                return y_true, item.probabilities[pos_label]
             return y_true, item.probabilities.iloc[:, -1]
         return y_true, item.probabilities
 
@@ -215,6 +222,9 @@ class Metric(chrisjen.Criteria, abc.ABC):
         classes = item.classes
         if len(classes) == 2:  # noqa: PLR2004
             parameters.setdefault('pos_label', classes[-1])
+            if self.uses_probabilities and item.probabilities is not None:
+                parameters.setdefault(
+                    'labels', list(item.probabilities.columns))
         else:
             parameters.setdefault('average', 'macro')
             parameters.setdefault('multi_class', 'ovr')
@@ -240,11 +250,15 @@ class GroupMetric(Metric, abc.ABC):
 
     """ Private Methods """
 
-    def _observed(self, item: base.Dataset) -> tuple[pd.Series, Any]:
+    def _observed(
+        self,
+        item: base.Dataset,
+        pos_label: Any = None) -> tuple[pd.Series, Any]:  # noqa: ARG002
         """Returns whether each true label and prediction is the positive class.
 
         Args:
             item: the dataset to score.
+            pos_label: not used (fairness metrics use the last class).
 
         Raises:
             ValueError: if the label does not have two classes.
@@ -363,6 +377,8 @@ class F1(Metric):
     """
 
     contents: str = 'sklearn.metrics.f1_score'
+    parameters: base.GenericDict = dataclasses.field(
+        default_factory = lambda: {'zero_division': 0})
 
 
 @dataclasses.dataclass
@@ -686,15 +702,74 @@ def concordance_index(
     scores = np.asarray(predicted_scores, dtype = float)
     if event_observed is None:
         happened = np.ones(len(times), dtype = bool)
+        valid = np.isfinite(times) & np.isfinite(scores)
     else:
-        happened = np.asarray(event_observed).astype(bool)
+        raw_events = pd.Series(event_observed)
+        event_valid = raw_events.notna().to_numpy(dtype = bool)
+        valid = np.isfinite(times) & np.isfinite(scores) & event_valid
+        happened = np.zeros(len(times), dtype = bool)
+        happened[event_valid] = np.asarray(
+            raw_events[event_valid], dtype = float) != 0
+    times = times[valid]
+    scores = scores[valid]
+    happened = happened[valid]
+    if len(times) < 2 or not happened.any():  # noqa: PLR2004
+        message = 'no two rows can be compared (did any event happen?)'
+        raise ValueError(message)
+    # O(N log N) Harrell's C-index via Fenwick tree (BIT) over rank-compressed
+    # predicted scores, processing unique times from largest to smallest.
+    unique_scores, score_ranks = np.unique(scores, return_inverse = True)
+    width = len(unique_scores)
+    tree = np.zeros(width + 1, dtype = np.int64)
+    counts = np.zeros(width, dtype = np.int64)
+
+    def _add(rank: int) -> None:
+        counts[rank] += 1
+        idx = rank + 1
+        while idx <= width:
+            tree[idx] += 1
+            idx += idx & -idx
+
+    def _prefix(rank: int) -> int:
+        total = 0
+        idx = rank + 1
+        while idx > 0:
+            total += int(tree[idx])
+            idx -= idx & -idx
+        return total
+
+    order = np.argsort(-times, kind = 'mergesort')
+    times_desc = times[order]
+    ranks_desc = score_ranks[order]
+    events_desc = happened[order]
+    total_added = 0
     pairs = 0
     correct = 0.0
-    for row in np.flatnonzero(happened):
-        later = (times > times[row]) | ((times == times[row]) & ~happened)
-        pairs += int(later.sum())
-        correct += (scores[later] > scores[row]).sum()
-        correct += (scores[later] == scores[row]).sum() / 2
+    position = 0
+    size = len(times_desc)
+    while position < size:
+        end = position + 1
+        while end < size and times_desc[end] == times_desc[position]:
+            end += 1
+        # Censored rows at the same time lasted at least as long as events at
+        # this time, so add censored rows first before querying events.
+        for idx in range(position, end):
+            if not events_desc[idx]:
+                _add(int(ranks_desc[idx]))
+                total_added += 1
+        for idx in range(position, end):
+            if events_desc[idx]:
+                rank = int(ranks_desc[idx])
+                le_count = _prefix(rank)
+                eq_count = int(counts[rank])
+                gt_count = total_added - le_count
+                pairs += total_added
+                correct += gt_count + 0.5 * eq_count
+        for idx in range(position, end):
+            if events_desc[idx]:
+                _add(int(ranks_desc[idx]))
+                total_added += 1
+        position = end
     if not pairs:
         message = 'no two rows can be compared (did any event happen?)'
         raise ValueError(message)

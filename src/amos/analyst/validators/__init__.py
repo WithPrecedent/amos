@@ -67,6 +67,7 @@ __all__: list[str] = [
 from ._base import Validator
 from ._base import _columns as _columns
 from ._base import _features as _features
+from ._base import _resampled as _resampled
 from ._sklearn import (
     GroupKFold,
     GroupShuffleSplit,

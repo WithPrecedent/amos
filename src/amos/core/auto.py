@@ -359,6 +359,7 @@ def profile(item: base.Dataset) -> Profile:
         The profile of the training rows that a sampler did not make up.
 
     """
+    full_rows = item.real_train_rows
     rows = profiled_rows(item)
     x = item.data.loc[rows, item.features]
     kinds = {column: base._kind_of(x[column]) for column in x.columns}
@@ -370,25 +371,26 @@ def profile(item: base.Dataset) -> Profile:
     matrix = x[numerics + booleans].astype(float)
     binary = [c for c in matrix.columns if _is_binary(matrix[c])]
     continuous = matrix.drop(columns = binary)
+    missing = bool(
+        item.data.loc[full_rows, item.features].isna().to_numpy().any())
     found = Profile(
         task = item.task,
-        rows = len(rows),
+        rows = len(full_rows),
         features = len(kinds),
         numerics = len(numerics),
         binaries = len(binary),
         categories = len(categories),
         text = len(kinds) - len(numerics) - len(booleans) - len(categories),
-        missing = bool(x.isna().to_numpy().any()),
+        missing = missing,
         unscaled = _unscaled(continuous),
         vif = _largest_vif(continuous),
         skewed = _skewed_share(continuous, len(binary)))
-    if item.label is None:
+    if not item.has_label:
         return found
-    y = item.y.loc[rows]
     if item.task == 'classify':
-        _profile_classes(found, y)
+        _profile_classes(found, item.y.loc[full_rows])
     elif item.task == 'regress':
-        _profile_errors(found, y, matrix)
+        _profile_errors(found, item.y.loc[rows], matrix)
     return found
 
 
@@ -963,7 +965,11 @@ class AutoImputer(Chooser):
                 fills = imputer.kinds
                 columns = [c for c in left if kinds[c] in fills]
                 if columns:
-                    _borrow(name)().apply(item, columns = columns, **kwargs)
+                    passed = (
+                        [c for c in item.features if c in set(item.numerics)]
+                        if name in {'iterative_impute', 'knn_impute'}
+                        else columns)
+                    _borrow(name)().apply(item, columns = passed, **kwargs)
                     left = [c for c in left if c not in columns]
                     filled.append(name)
                     explained[name] = _imputer_suits(name, columns, shares)
@@ -1325,13 +1331,16 @@ def _best(
     """
     sign = 1.0 if better else -1.0
     signed = {name: sign * mean for name, (mean, _) in scores.items()}
-    best = max(signed, key = signed.__getitem__)
+    finite = [name for name, val in signed.items() if not math.isnan(val)]
+    if not finite:
+        return next(iter(signed))
+    best = max(finite, key = signed.__getitem__)
     if not simplest:
         return best
     error = scores[best][1]
     threshold = signed[best] - (0.0 if math.isnan(error) else error)
-    close = [name for name in scores if signed[name] >= threshold]
-    return min(close, key = _complexity)
+    close = [name for name in finite if signed[name] >= threshold]
+    return min(close, key = lambda name: (_complexity(name), -signed[name]))
 
 
 def _audited(model: str | None) -> list[str]:
@@ -1442,7 +1451,12 @@ def _cross_validate(
 
     """
     trial = copy.deepcopy(item)
-    _borrow(name)().apply(trial, **parameters)
+    # Strip hyperparameter search arguments so CV does not leak tuned settings.
+    cv_params = {
+        k: v for k, v in parameters.items()
+        if k not in {'search', 'cv', 'n_iter', 'scoring'}
+        and not isinstance(v, list)}
+    _borrow(name)().apply(trial, **cv_params)
     validator = (
         'stratified_k_fold' if item.task == 'classify' else 'k_fold')
     _borrow(validator)().apply(trial, metrics = [metric], n_splits = splits)
@@ -1501,6 +1515,10 @@ def _encoder_suits(
             f'encodes {features} by the mean label of each level, since '
             f'dummy variables for more than {levels} levels would make each '
             f'level rare')
+    if name == 'logit_encode':
+        return (
+            f'encodes {features} by the log odds of the label for each '
+            f'level, from a logit model')
     if name == 'count':
         why = (
             'there is no label' if found.task is None
@@ -1539,7 +1557,7 @@ def _evaluators(
             and why (or why not).
 
     """
-    model = item.model_name
+    model = item.model_kind or item.model_name
     fitted = plots._unwrapped(item) if item.model is not None else None
     classify = found.task == 'classify'
     coefficients = _has_coefficients(item)
@@ -1551,7 +1569,9 @@ def _evaluators(
     # scikit-learn shuffles the features only of its own estimators.
     shuffled = not tabulated and hasattr(item.model, '__sklearn_tags__')
     importances = (
-        hasattr(fitted, 'feature_importances_') or hasattr(fitted, 'coef_'))
+        hasattr(fitted, 'feature_importances_')
+        or hasattr(fitted, 'coef_')
+        or hasattr(fitted, 'term_importances'))
     trees = model in _TREES and utilities.importable('shap')
     fair = (
         classify and found.classes == 2 and bool(item.groups)  # noqa: PLR2004
@@ -1704,7 +1724,7 @@ def _is_binary(column: pd.Series) -> bool:
 
     """
     values = column.dropna()
-    return bool(values.isin([0.0, 1.0]).all())
+    return not values.empty and bool(values.isin([0.0, 1.0]).all())
 
 
 def _largest_vif(matrix: pd.DataFrame) -> float | None:
@@ -1720,7 +1740,9 @@ def _largest_vif(matrix: pd.DataFrame) -> float | None:
             have a factor of infinity.
 
     """
-    complete = matrix.dropna()
+    finite = matrix.replace([np.inf, -np.inf], np.nan)
+    finite = finite.dropna(axis = 1, how = 'all')
+    complete = finite.dropna()
     complete = complete.loc[:, complete.std() > 0]
     if complete.shape[1] < 2 or len(complete) <= complete.shape[1]:  # noqa: PLR2004
         return None
@@ -1763,6 +1785,8 @@ def _no_sampling(found: Profile) -> str | None:
         return (
             f'the classes are balanced: the rarest has {balance:.0%} of '
             f'the rows of the most common')
+    if not utilities.importable('imblearn'):
+        return 'needs imbalanced-learn (pip install amos[sampling])'
     return None
 
 
@@ -1785,7 +1809,8 @@ def _overlap(item: base.Dataset) -> float | None:
     if any(base._kind_of(x[c]) not in {'numerics', 'booleans'} for c in x):
         return None
     matrix = x.astype(float)
-    if matrix.isna().to_numpy().any() or matrix.empty:
+    raw_values = matrix.to_numpy()
+    if matrix.empty or not np.isfinite(raw_values).all():
         return None
     spread = matrix.std().replace(0, 1).fillna(1)
     values = ((matrix - matrix.mean()) / spread).to_numpy()
@@ -1887,7 +1912,7 @@ def _model_plots(
             why (or why not).
 
     """
-    model = item.model_name
+    model = item.model_kind or item.model_name
     fitted = plots._unwrapped(item) if item.model is not None else None
     rows: list[tuple[str, bool, str]] = []
     if found.task == 'classify':
@@ -1935,14 +1960,23 @@ def _model_plots(
     importances = (
         any(name in item.tables for name in plots._IMPORTANCE_LABELS)
         or hasattr(fitted, 'feature_importances_')
-        or hasattr(fitted, 'coef_'))
-    # Partial dependence is drawn for the most important features.
+        or hasattr(fitted, 'coef_')
+        or hasattr(fitted, 'term_importances'))
+    sklearn_base = importlib.import_module('sklearn.base')
+    # Partial dependence requires a scikit-learn BaseEstimator.
     nonlinear = (
-        model in _NONLINEAR and hasattr(fitted, 'get_params') and importances)
+        model in _NONLINEAR
+        and isinstance(fitted, sklearn_base.BaseEstimator)
+        and importances)
     trees = model in _TREES and utilities.importable('shap')
-    searched = any(name.endswith('_search') for name in item.tables)
+    searched = any(
+        name.endswith('_search')
+        and 'mean_test_score' in item.tables[name].columns
+        for name in item.tables)
     fair = (
-        found.task == 'classify' and bool(item.groups)
+        found.task == 'classify'
+        and found.classes == 2  # noqa: PLR2004
+        and bool(item.groups)
         and utilities.importable('fairlearn'))
     rows.extend([
         ('coefficient_plot', coefficients,
@@ -2008,12 +2042,10 @@ def _profile_classes(found: Profile, y: pd.Series) -> None:
         return
     found.minority = int(counts.min())
     found.balance = float(counts.min() / counts.max())
-    numeric = (
-        pd.api.types.is_numeric_dtype(y.dtype)
-        and not pd.api.types.is_bool_dtype(y.dtype))
-    if numeric and found.classes > 2:  # noqa: PLR2004
-        values = y.dropna().astype(float)
-        found.ordinal = bool((values == values.round()).all())
+    found.ordinal = bool(
+        found.classes > 2  # noqa: PLR2004
+        and isinstance(y.dtype, pd.CategoricalDtype)
+        and y.dtype.ordered)
 
 
 def _profile_errors(
@@ -2032,8 +2064,16 @@ def _profile_errors(
         matrix: the numeric and boolean features of the same rows, as floats.
 
     """
-    complete = matrix.join(y.rename('__label__').astype(float)).dropna()
-    labels = complete.pop('__label__').to_numpy()
+    features = matrix.replace([np.inf, -np.inf], np.nan).dropna(
+        axis = 1, how = 'all').reset_index(drop = True)
+    target = y.astype(float).replace([np.inf, -np.inf], np.nan).reset_index(
+        drop = True)
+    valid = target.notna() & (
+        features.notna().all(axis = 1) if features.shape[1] else True)
+    complete = features.loc[valid]
+    labels = target.loc[valid].to_numpy()
+    if len(labels) == 0:
+        return
     complete = complete.loc[:, complete.std() > 0]
     design = np.column_stack([np.ones(len(complete)), complete.to_numpy()])
     if len(labels) > design.shape[1] + 1:
@@ -2163,6 +2203,8 @@ def _screen_encoder(name: str, kind: str, found: Profile) -> str | None:
                 f'{found.classes} classes')
         if name == 'weight_of_evidence' and found.task == 'regress':
             return 'needs a label of two classes'
+    if name == 'logit_encode' and found.task != 'classify':
+        return 'needs a label of classes to learn from'
     return None
 
 

@@ -62,10 +62,17 @@ class Coalesce(Munger):
         names = utilities.select_columns(data, columns or [])
         if not names:
             return data
+        target = name or names[0]
+        if len({data[c].dtype for c in names}) == 1:
+            combined = data[names[0]].copy()
+            for column in names[1:]:
+                combined = combined.combine_first(data[column])
+            data[target] = combined
+            return data
         # Values of several types are combined as objects, and `infer_objects`
         # then finds the type that suits them all.
         first = data[names].astype(object).bfill(axis = 1).iloc[:, 0]
-        data[name or names[0]] = first.infer_objects()
+        data[target] = first.infer_objects()
         return data
 
 
@@ -174,7 +181,9 @@ class DeriveColumns(Munger):
         """
         for name, expression in {**dict(expressions or {}), **named}.items():
             values = data.eval(
-                utilities.quote_bare_values(str(expression), data))
+                utilities.quote_bare_values(str(expression), data),
+                local_dict = {},
+                global_dict = {})
             if isinstance(values, pd.DataFrame):
                 message = (
                     f'{expression!r} is an assignment: name the column in the '
@@ -248,8 +257,10 @@ class MapValues(Munger):
                 found from its new values, as `pandas` does.
 
         """
-        if values:
+        if values is not None:
             mapping = dict(values)
+            if not mapping:
+                return data
             for column in utilities.select_columns(data, columns):
                 data[column] = _recode(data[column], mapping)
             return data
@@ -295,10 +306,12 @@ def _recode(values: pd.Series, mapping: Mapping[Any, Any]) -> pd.Series:
             column stays categorical.
 
     """
-    categorical = isinstance(values.dtype, pd.CategoricalDtype)
-    plain = values.astype(values.cat.categories.dtype) if categorical else (
-        values)
-    matched = plain.isin(list(mapping)).to_numpy(dtype = bool)
+    dtype = values.dtype
+    categorical = isinstance(dtype, pd.CategoricalDtype)
+    ordered = bool(dtype.ordered) if isinstance(dtype, pd.CategoricalDtype) else False
+    plain = utilities.unwrap_categorical(values)
+    matched = plain.isin(list(mapping)).fillna(value = False).to_numpy(
+        dtype = bool)
     if not matched.any():
         return values
     replaced = plain.map(mapping).astype(object).to_numpy()
@@ -307,7 +320,16 @@ def _recode(values: pd.Series, mapping: Mapping[Any, Any]) -> pd.Series:
         np.where(matched, replaced, kept),
         index = values.index,
         name = values.name).infer_objects()
-    return result.astype('category') if categorical else result
+    if categorical:
+        if ordered:
+            categories = list(dict.fromkeys(
+                mapping.get(c, c) for c in values.cat.categories
+                if mapping.get(c, c) is not None
+                and not pd.isna(mapping.get(c, c))))
+            return result.astype(
+                pd.CategoricalDtype(categories = categories, ordered = True))
+        return result.astype('category')
+    return result
 
 
 def _truth(values: pd.Series, column: Any) -> np.ndarray:

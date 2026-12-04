@@ -119,9 +119,17 @@ class GroupRows(Shaper):
         if not made:
             return data[keys].drop_duplicates().reset_index(drop = True)
         try:
-            table = grouped.agg(**{
-                name: (column, _SUMMARIES.get(summary, summary))
-                for name, (column, summary) in made.items()})
+            reserved = {'func', 'engine', 'engine_kwargs'}
+            if reserved & set(made):
+                pieces = [
+                    grouped[column].agg(_SUMMARIES.get(summary, summary))
+                    .rename(name)
+                    for name, (column, summary) in made.items()]
+                table = pd.concat(pieces, axis = 1)
+            else:
+                table = grouped.agg(**{
+                    name: (column, _SUMMARIES.get(summary, summary))
+                    for name, (column, summary) in made.items()})
         except TypeError as error:
             # Finds the column that `pandas` could not summarize, which its
             # message does not name.
@@ -136,7 +144,8 @@ class GroupRows(Shaper):
                     )
                     raise TypeError(message) from error
             raise
-        return table.reset_index()
+        result: pd.DataFrame = table.reset_index()
+        return result
 
 
 @dataclasses.dataclass

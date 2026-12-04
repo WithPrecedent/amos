@@ -33,9 +33,10 @@ def _settings(**analyst: Any) -> dict[str, Any]:
 
 
 @pytest.fixture
-def project(tmp_path: pathlib.Path) -> amos.Project:
+def project(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> amos.Project:
     """An applied project whose experiment has four branches."""
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     return amos.Project.create(_settings(), item = make_numeric(), id = 'run')
 
 
@@ -69,8 +70,8 @@ def test_scorecard_matches_the_experiment(project: amos.Project) -> None:
 
 
 def test_a_lower_is_better_criterion_ranks_from_lowest(
-    tmp_path: pathlib.Path) -> None:
-    os.chdir(tmp_path)
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     project = amos.Project.create(
         _settings(criterion = 'log_loss'), item = make_numeric())
     table = project.result.tables['scorecard']
@@ -78,8 +79,9 @@ def test_a_lower_is_better_criterion_ranks_from_lowest(
     assert table['log_loss'].is_monotonic_increasing
 
 
-def test_metrics_and_digits_can_be_set(tmp_path: pathlib.Path) -> None:
-    os.chdir(tmp_path)
+def test_metrics_and_digits_can_be_set(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     settings = _settings()
     settings['critic']['scorecard_digits'] = 2
     settings['scorecard_parameters'] = {'metrics': ['f1', 'accuracy']}
@@ -347,7 +349,7 @@ def test_named_metrics_that_cannot_be_imported_raise(
 def test_project_export_finishes_without_fairlearn(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch) -> None:
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     data = make_numeric()
     data['court'] = [f'court_{i % 3}' for i in range(len(data))]
     settings = _settings()

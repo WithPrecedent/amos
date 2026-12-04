@@ -922,8 +922,13 @@ class PartialDependence(Plot):
         """
         inspection = importlib.import_module('sklearn.inspection')
         if features is None:
-            _, table = _importances(item, None)
-            features = [str(f) for f in table.index[:limit]]
+            try:
+                _, table = _importances(item, None)
+                features = [str(f) for f in table.index[:limit]]
+            except ValueError:
+                features = [str(f) for f in item.features[:limit]]
+        elif isinstance(features, str):
+            features = [features]
         model, target = _model(item), None
         if item.task == 'classify':
             classes = _classes(item)
@@ -932,7 +937,12 @@ class PartialDependence(Plot):
                 # The wrapped model knows the classes by their positions.
                 model, target = model.estimator, classes.index(target)
         _require_sklearn(model, self.name)
-        x = item.x_train if item.is_split else item.x
+        x = (item.x_train if item.is_split else item.x).copy()
+        for column in x.columns:
+            if (
+                pd.api.types.is_integer_dtype(x[column])
+                or pd.api.types.is_bool_dtype(x[column])):
+                x[column] = x[column].astype(float)
         features = list(features)
         # scikit-learn only draws the average for a pair of features.
         kinds = [kind if isinstance(f, str) else 'average' for f in features]
@@ -943,11 +953,13 @@ class PartialDependence(Plot):
             colors = {
                 'ice_lines_kw': {'color': 'C0'},
                 'pd_line_kw': {'color': 'C1'}}
+        resolved_kind = (
+            kinds if len(set(kinds)) > 1 else kinds[0] if kinds else kind)
         inspection.PartialDependenceDisplay.from_estimator(
             model,
             x,
             features,
-            kind = kinds if len(set(kinds)) > 1 else kind,
+            kind = resolved_kind,
             target = target,
             random_state = item.seed,
             ax = figure.subplots(),
@@ -1028,7 +1040,7 @@ class PredictionIntervals(Plot):
             missed = counts.get(False, pd.Series(0, index = counts.index))
             axes.bar(sizes, held, label = 'holds the true class')
             axes.bar(
-                sizes, missed, bottom = held, color = 'C3',
+                sizes, missed, bottom = held, color = 'C1',
                 label = 'misses it')
             axes.set_xlabel('size of the prediction set')
             axes.set_ylabel('test rows')
@@ -1049,7 +1061,7 @@ class PredictionIntervals(Plot):
             positions[covered], actual[covered], s = 10, color = 'black',
             label = 'label (inside)')
         axes.scatter(
-            positions[~covered], actual[~covered], s = 10, color = 'C3',
+            positions[~covered], actual[~covered], s = 10, color = 'C1',
             label = 'label (outside)')
         axes.set_xlabel('test rows, in order of their predictions')
         axes.set_ylabel(str(item.label))
@@ -1223,6 +1235,8 @@ class ScreePlot(Plot):
 
     """
 
+    starts_at_zero: ClassVar[str] = 'y'
+
     def draw(
         self,
         item: base.Dataset,
@@ -1297,7 +1311,7 @@ class SearchPlot(Plot):
             message = (
                 'there is no search table: apply a model with "search" first')
             raise base.IncompatibleTechniqueError(message)
-        table = item.tables[source or names[-1]]
+        table = _table(item, source or names[-1])
         parameters = [c for c in table.columns if c.startswith('param_')]
         best = table['rank_test_score'].to_numpy() == 1
         scores = table['mean_test_score'].to_numpy(dtype = float)
@@ -1313,7 +1327,9 @@ class SearchPlot(Plot):
             axes.scatter(points, scores, s = 20)
             axes.scatter(
                 points[best], scores[best], marker = '*', s = 150,
-                color = 'C3', label = 'best')
+                color = 'C1', label = 'best')
+            if number == 0:
+                axes.legend()
             axes.set_xlabel(column.removeprefix('param_'))
             axes.set_ylabel('mean score' if number == 0 else '')
 
@@ -1588,7 +1604,7 @@ def _coefficients(item: base.Dataset, source: str | None) -> pd.DataFrame:
             'there is no table of coefficients: apply "ols", "glm", "fixest", '
             '"cox", or an inferer first')
         raise base.IncompatibleTechniqueError(message)
-    return item.tables[source or names[-1]]
+    return _table(item, source or names[-1])
 
 
 def _curves(item: base.Dataset) -> list[tuple[str, Any, pd.Series, Any]]:
@@ -1668,6 +1684,9 @@ def _prediction_error(item: base.Dataset, figure: Any, kind: str) -> None:
     if item.predictions is None:
         message = 'there are no predictions: apply a model first'
         raise ValueError(message)
+    if item.task == 'classify':
+        message = f'{kind} needs a regression model'
+        raise base.IncompatibleTechniqueError(message)
     metrics = importlib.import_module('sklearn.metrics')
     axes = figure.subplots()
     # scikit-learn draws the points in its own blue, rather than in the first
@@ -1676,6 +1695,7 @@ def _prediction_error(item: base.Dataset, figure: Any, kind: str) -> None:
         item.y.loc[item.predictions.index],
         item.predictions,
         kind = kind,
+        random_state = item.seed,
         scatter_kwargs = {'color': 'C0'},
         ax = axes)
 
@@ -1698,7 +1718,11 @@ def _refittable(
     """
     sklearn = importlib.import_module('sklearn.base')
     model = _model(item)
-    x, y = (item.x_train, item.y_train) if item.is_split else (item.x, item.y)
+    rows = (
+        item.real_train_rows if item.is_split
+        else item.data.index.difference(item.synthetic))
+    x = item.data.loc[rows, item.features]
+    y = item.y.loc[rows]
     if isinstance(model, models.LabelCoded):
         model = model.estimator
         y = y.map({c: i for i, c in enumerate(_classes(item))})

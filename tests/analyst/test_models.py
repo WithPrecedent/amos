@@ -175,8 +175,11 @@ def test_search_folds_of_a_regression(regressed: amos.Dataset) -> None:
 
 
 def test_search_folds_without_groups(classified: amos.Dataset) -> None:
-    assert models.DecisionTree()._folds(
-        classified, classified.x_train, classified.y_train, 3) == 3
+    folds = models.DecisionTree()._folds(
+        classified, classified.x_train, classified.y_train, 3)
+    assert len(folds) == 3
+    tested = np.sort(np.concatenate([test for _, test in folds]))
+    assert (tested == np.arange(len(classified.x_train))).all()
 
 
 def test_search_folds_with_missing_groups(classified: amos.Dataset) -> None:

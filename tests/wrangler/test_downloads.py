@@ -82,9 +82,10 @@ def _archive(*members: str) -> bytes:
 
 
 @pytest.fixture(autouse = True)
-def _work_in(tmp_path: pathlib.Path) -> None:
+def _work_in(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Runs each test in its own folder."""
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
 
 
 def test_download_file_saves_once_unless_refreshed() -> None:

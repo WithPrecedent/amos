@@ -98,7 +98,7 @@ def text_columns(data: pd.DataFrame) -> list[str]:
     """
     return [
         c for c in data.columns
-        if pd.api.types.is_string_dtype(data[c].dtype)
+        if pd.api.types.is_string_dtype(data[c])
         and not isinstance(data[c].dtype, pd.CategoricalDtype)]
 
 
@@ -123,10 +123,8 @@ def text_of(data: pd.DataFrame, column: Any, technique: str) -> pd.Series:
         message = f'{technique!r} needs the name of a column of text'
         raise ValueError(message)
     utilities.select_columns(data, [column])
-    values: pd.Series = data[column]
-    if isinstance(values.dtype, pd.CategoricalDtype):
-        values = values.astype(values.cat.categories.dtype)
-    if not pd.api.types.is_string_dtype(values.dtype):
+    values: pd.Series = utilities.unwrap_categorical(data[column])
+    if not pd.api.types.is_string_dtype(values):
         message = f'{technique!r} uses text, but {column!r} is not text'
         raise TypeError(message)
     return values

@@ -7,7 +7,7 @@ authors = [{name = "Corey Rayburn Yung", email = "coreyrayburnyung@gmail.com"}]
 license = {text = "Apache Software License 2.0"}
 readme = "README.md"
 requires-python = ">=3.11"
-version = "0.10.3"
+version = "0.11.0"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -68,7 +68,7 @@ causal = [
     "networkx>=3.0",
     "rdrobust>=2.1",
     "tigramite>=5.2"]
-encoders = ["category-encoders>=2.6", "skrub>=0.5"]
+encoders = ["category-encoders>=2.6", "logit-encode>=0.1.1", "skrub>=0.5"]
 explain = ["dtreeviz>=2.2", "eli5>=0.16", "interpret-core>=0.6", "shap>=0.45"]
 fairness = ["fairlearn>=0.12"]
 mlxtend = ["mlxtend>=0.23"]
@@ -101,14 +101,11 @@ dev = [
     "markdown-callouts",
     "markdown-exec",
     "mkdocs",
-    "mkdocs-coverage",
     "mkdocs-gen-files",
-    "mkdocs-git-committers-plugin-2",
     "mkdocs-literate-nav",
     "mkdocs-material",
     "mkdocs-minify-plugin",
     "mkdocstrings[python]",
-    "toml",
     "mypy",
     "pre-commit",
     "ruff",
@@ -116,6 +113,7 @@ dev = [
     {include-group = "tests"}]
 tests = [
     "bambi>=0.21; python_version >= '3.12'",
+    "bobbie[toml,yaml]>=0.5.0",
     "catboost>=1.2",
     "category-encoders>=2.6",
     "causalml>=0.17; python_version < '3.13'",
@@ -130,6 +128,7 @@ tests = [
     "imbalanced-learn>=0.12",
     "interpret-core>=0.6",
     "lightgbm>=4.0",
+    "logit-encode>=0.1.1",
     "mapie>=1.0",
     "matplotlib>=3.8",
     "mlxtend>=0.23",
@@ -175,10 +174,11 @@ tests = ["tests", "*/tests"]
 
 [tool.coverage.run]
 branch = true
-source = ["amos", "tests"]
+source = ["amos"]
 
 [tool.mypy]
 files = ['src']
+python_version = "3.11"
 disallow_untyped_defs = true
 disallow_any_unimported = true
 no_implicit_optional = true
@@ -200,7 +200,6 @@ pythonpath = ["src", "tests"]
 
 [tool.ruff]
 extend-exclude = ["docs", "scripts", "site", "tests", ".*.*"]
-fix = true
 line-length = 80
 lint.dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 lint.fixable = ["ALL"]

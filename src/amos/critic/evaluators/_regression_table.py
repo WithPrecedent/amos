@@ -474,10 +474,11 @@ class RegressionTable(_Published, Evaluator):
                 `item` is not changed.
 
         """
-        names = list(metrics or self.defaults.get(item.task or 'classify', ()))
+        selected = [metrics] if isinstance(metrics, str) else metrics
+        names = list(selected or self.defaults.get(item.task or 'classify', ()))
         keys = [f'cv_{name}' for name in names]
         found = item.metrics
-        if not any(key in found for key in keys):
+        if validator is not None or not all(key in found for key in keys):
             # The validators module imports this one, so it is imported when
             # used.
             from ...analyst import validators as validators_  # noqa: PLC0415
@@ -1191,6 +1192,7 @@ def _marginal_effects(
     stats = importlib.import_module('scipy.stats')
     rows = item.real_train_rows
     columns = validators._columns(model, item)
+    features = validators._features(model, item)
     x = item.data.loc[rows, columns].reset_index(drop = True)
     y = item.y.loc[rows].reset_index(drop = True)
     moves = _moves(x, _movable(model, item, columns), step, sets)
@@ -1207,7 +1209,8 @@ def _marginal_effects(
             y_draw = y.iloc[positions].reset_index(drop = True)
             x_learn, y_learn = x_draw, y_draw
             for sampler in samplers:
-                x_learn, y_learn = clone(sampler).fit_resample(x_learn, y_learn)
+                x_learn, y_learn = validators._resampled(
+                    clone(sampler), x_learn, y_learn, features)
             estimator = clone(model).fit(x_learn, y_learn)
             effects = _effects(estimator, x_draw, moves, item.task)
             draws.append(effects.reindex(estimates.index).to_numpy())
@@ -1215,7 +1218,9 @@ def _marginal_effects(
     if draws:
         sample = np.vstack(draws)
         errors = np.nanstd(sample, axis = 0, ddof = 1)
-        lower, upper = np.nanpercentile(sample, [2.5, 97.5], axis = 0)
+        critical = float(stats.norm.ppf(0.975))
+        lower = values - critical * errors
+        upper = values + critical * errors
     else:
         errors = lower = upper = np.full(len(values), np.nan)
     with np.errstate(divide = 'ignore', invalid = 'ignore'):

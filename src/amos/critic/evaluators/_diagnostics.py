@@ -223,11 +223,18 @@ class Conformal(Evaluator):
 
         """
         sklearn_base = importlib.import_module('sklearn.base')
+        from ...analyst import validators  # noqa: PLC0415
         model = _model(item)
-        columns = (
-            utilities.feature_names(model, item.data.columns) or item.features)
+        if item.task == 'classify' and not hasattr(model, 'predict_proba'):
+            message = (
+                f'conformal needs a classifier with predict_proba, not '
+                f'{type(model).__name__}'
+            )
+            raise base.IncompatibleTechniqueError(message)
+        columns = validators._columns(model, item)
         rows = item.y_test.index if item.is_split else item.data.index
-        train = item.y_train.index
+        train = item.real_train_rows
+        y_train = item.y.loc[train]
         estimator = sklearn_base.clone(model)
         actual = item.y.loc[rows]
         if item.task == 'regress':
@@ -238,7 +245,7 @@ class Conformal(Evaluator):
                 cv = cv,
                 random_state = item.seed)
             conformal.fit_conformalize(
-                item.data.loc[train, columns], item.y_train)
+                item.data.loc[train, columns], y_train)
             predicted, intervals = conformal.predict_interval(
                 item.data.loc[rows, columns])
             lower = intervals[:, 0, 0]
@@ -256,9 +263,9 @@ class Conformal(Evaluator):
             confidence_level = confidence,
             cv = cv,
             random_state = item.seed)
-        conformal.fit_conformalize(item.data.loc[train, columns], item.y_train)
+        conformal.fit_conformalize(item.data.loc[train, columns], y_train)
         predicted, sets = conformal.predict_set(item.data.loc[rows, columns])
-        classes = np.unique(np.asarray(item.y_train))
+        classes = np.unique(np.asarray(y_train))
         members = [
             [c for c, inside in zip(classes, row, strict = True) if inside]
             for row in sets[:, :, 0]]
@@ -519,13 +526,16 @@ class FeatureImportance(Evaluator):
         features = (
             utilities.feature_names(model, item.data.columns) or item.features)
         coefficients = getattr(model, 'coefficients', None)
-        if len(np.ravel(importances)) != len(features) and callable(coefficients):
+        if callable(coefficients):
             # A model that drops features (such as pyfixest's, which drops
             # collinear ones) has a coefficient only for the others.
             table = coefficients().dropna(subset = ['coefficient'])
             kept = [f for f in features if f in table.index]
-            return _importance_table(
-                kept, np.abs(table.loc[kept, 'coefficient'].to_numpy(float)))
+            if kept and (
+                len(kept) < len(features)
+                or len(np.ravel(importances)) != len(features)):
+                return _importance_table(
+                    kept, np.abs(table.loc[kept, 'coefficient'].to_numpy(float)))
         return _importance_table(features, np.asarray(importances))
 
 
@@ -586,15 +596,17 @@ class PCA(Evaluator):
             missing = 'drop-row')
         count = len(results.eigenvals)
         names = [f'component_{n}' for n in range(1, count + 1)]
-        # statsmodels' eigenvalues are multiplied by the number of rows, and
+        # statsmodels' eigenvalues are multiplied by the number of rows (for
+        # standardized correlations) or by rows - 1 for sample covariances, and
         # the R² of the first n components is the share of the variance that
         # they explain together.
         rows = len(results.factors)
+        divisor = rows if standardize else max(rows - 1, 1)
         cumulative = np.asarray(results.rsquare)[1:count + 1]
         item.tables[f'{self.name}_loadings'] = pd.DataFrame(
             np.asarray(results.loadings), index = data.columns, columns = names)
         return pd.DataFrame({
-            'eigenvalue': np.asarray(results.eigenvals) / rows,
+            'eigenvalue': np.asarray(results.eigenvals) / divisor,
             'share': np.diff(cumulative, prepend = 0.0),
             'cumulative': cumulative},
             index = names)
@@ -666,8 +678,8 @@ class ShapImportance(Evaluator):
 
     SHAP values explain each prediction as the sum of the contributions of the
     features. The `shap.Explanation` is stored in the dataset's `fitted` for
-    further plots. For a classifier, the values are for the last class (the
-    positive class of a binary label).
+    further plots. For a classifier with multiple classes, the importance is
+    the mean absolute SHAP value averaged across all classes.
 
     Wraps:
         [`shap.Explainer`](https://shap.readthedocs.io/en/latest/generated/shap.Explainer.html)
@@ -713,9 +725,12 @@ class ShapImportance(Evaluator):
         explanation = _explain(shap, model, sample, x, item.task, given = given)
         values = np.asarray(explanation.values)
         if values.ndim == 3:  # noqa: PLR2004
-            values = values[:, :, -1]
+            importances = np.abs(values).mean(axis = (0, 2))
+        else:
+            importances = np.abs(values).mean(axis = 0)
         item.fitted[self.name] = explanation
-        return _importance_table(list(x.columns), np.abs(values).mean(axis = 0))
+        item.fitted[f'_{self.name}_model'] = id(item.model)
+        return _importance_table(list(x.columns), importances)
 
 
 """ Private Functions """
@@ -792,9 +807,15 @@ def _explain_given(
 
     """
     columns = list(x.columns)
-    parts = []
+    groups: dict[tuple[Any, ...], list[int]] = {}
     for position in range(len(x)):
-        held = given.iloc[position]
+        key = tuple(
+            None if pd.isna(v) else v for v in given.iloc[position].tolist())
+        groups.setdefault(key, []).append(position)
+    value_parts: dict[int, np.ndarray] = {}
+    base_parts: dict[int, np.ndarray] = {}
+    for positions in groups.values():
+        held = given.iloc[positions[0]]
 
         def predicted(values: Any, held: pd.Series = held) -> Any:
             """Returns the predictions with the other columns held.
@@ -803,7 +824,7 @@ def _explain_given(
                 values: the values of the explained columns, which shap
                     varies.
                 held: the values of the other columns, which are held
-                    at those of the explained row.
+                    at those of the explained group of rows.
 
             Returns:
                 The model's predictions.
@@ -815,10 +836,16 @@ def _explain_given(
             return predict(frame)
 
         explainer = shap.Explainer(predicted, background)
-        parts.append(explainer(x.iloc[[position]]))
+        explained = explainer(x.iloc[positions])
+        group_values = np.asarray(explained.values)
+        group_bases = np.asarray(explained.base_values)
+        for offset, position in enumerate(positions):
+            value_parts[position] = group_values[offset]
+            base_parts[position] = group_bases[offset]
+    ordered = range(len(x))
     return shap.Explanation(
-        values = np.concatenate([np.asarray(p.values) for p in parts]),
-        base_values = np.concatenate([np.asarray(p.base_values) for p in parts]),
+        values = np.stack([value_parts[p] for p in ordered]),
+        base_values = np.stack([base_parts[p] for p in ordered]),
         data = x.to_numpy(),
         feature_names = columns)
 
@@ -1035,8 +1062,16 @@ def _numbers(
     rows = item.real_train_rows
     if columns is None:
         kinds = {*item.numerics, *item.booleans}
-        columns = [c for c in item.features if c in kinds]
-    data = item.data.loc[rows, list(columns)].astype(float)
+        selected = [c for c in item.features if c in kinds]
+    elif isinstance(columns, str):
+        selected = [columns]
+    else:
+        selected = list(columns)
+    data = item.data.loc[rows, selected].astype(float)
+    data = data.replace([np.inf, -np.inf], np.nan).dropna()
+    if len(data) < 2:  # noqa: PLR2004
+        message = f'{use} needs at least two complete rows'
+        raise ValueError(message)
     data = data.loc[:, data.std() > 0]
     if data.shape[1] < 2:  # noqa: PLR2004
         message = f'{use} needs at least two numeric columns that vary'

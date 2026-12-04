@@ -67,8 +67,14 @@ class GroupSplit(Splitter):
         model_selection = importlib.import_module('sklearn.model_selection')
         splitter = model_selection.GroupShuffleSplit(
             n_splits = 1, test_size = test_size, random_state = item.seed)
-        train, test = next(splitter.split(
-            item.data, groups = item.data[groups]))
+        raw_groups = item.data[groups].astype(object)
+        missing = raw_groups.isna()
+        if missing.any():
+            raw_groups = raw_groups.copy()
+            raw_groups[missing] = [
+                f'__row__{lbl}' for lbl in raw_groups.index[missing]]
+        codes = pd.factorize(raw_groups)[0]
+        train, test = next(splitter.split(item.data, groups = codes))
         return item.data.index[train], item.data.index[test]
 
 

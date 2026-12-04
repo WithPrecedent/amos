@@ -220,7 +220,7 @@ downloads are saved in the input folder.
 | --- | --- | --- |
 | `load_file` | The path of a data file. | |
 | `load_files` | A folder, a pattern of paths (such as "reports/*.txt"), or a list of paths. Files of tables add their rows, and files of text add a row each, with the text in a "text" column. Every row names its file in a "file" column. | `pattern` (of the names of a folder's files, such as "*.txt"), `recursive` (whether to look in subfolders), `file_column`, `text_column`, `limit` (most files), and `workers` (threads that read at once) |
-| `download` | The URL of a file (http or https), or of a web page that links to it (with `link`), or the name (such as "credit-g") or id (such as 31) of an [OpenML](https://www.openml.org) dataset. Both are saved in the input folder and only downloaded again if they are missing. An OpenML dataset's default target is the label unless "label" is set. | For a URL, `file_name` (what to save it as), `refresh` (to download it again), `timeout` (in seconds), `link` (the words of the link on the page at the URL that leads to the file), `required_member` (a pattern that a file in a downloaded zip archive must match), `resume` (to continue a download that stopped), and `session` (such as a `requests.Session`). For OpenML, `version`, `target_column`, and the other parameters of `sklearn.datasets.fetch_openml` |
+| `download` | The URL of a file (http or https), or of a web page that links to it (with `link`), or the name (such as "credit-g") or id (such as 31) of an [OpenML](https://www.openml.org) dataset. Both are saved in the input folder and only downloaded again if they are missing. An OpenML dataset's default target is the label unless "label" is set. | For a URL, `file_name` (what to save it as), `refresh` (to download it again), `timeout` (in seconds), `link` (the words of the link on the page at the URL that leads to the file), `required_member` (a pattern that a file in a downloaded zip archive must match), `resume` (to continue a download that stopped), `session` (such as a `requests.Session`), and `allow_unsafe` (to load a downloaded pickle or joblib file, which can run code). For OpenML, `version`, `target_column`, and the other parameters of `sklearn.datasets.fetch_openml` |
 | `load_chunks` | The path or URL of a CSV file too large to load at once (which may be compressed, such as "opinions.csv.bz2"). A URL's file is downloaded to the input folder first, unless `stream` is true. | `columns`, `keep` (the values to keep of some columns), `where` (an expression that rows must match), the dialect of the file (such as `delimiter` and `escape_char`), `block_size`, `processes`, `limit` (most rows), and the parameters of `download` for a URL (see "Reading huge CSV files" below) |
 
 Every loader takes a `source`, and the `label`, `task`, and `groups` of the
@@ -268,7 +268,10 @@ name does not say what it is, and `member` to load one file from a zip
 archive, which is extracted to a folder named for the archive. Other
 parameters, such as `sep`, go to the `pandas` reader if it accepts them.
 Unlike the clerk's own defaults (which suit quick tests), loaders read every
-row and read text as UTF-8, as `pandas` does.
+row and read text as UTF-8, as `pandas` does. Loading a pickle or joblib file
+can run any code that the file holds, so `download` refuses to load one unless
+`allow_unsafe` is true. Local files (such as the checkpoints that `save_data`
+writes) load as before.
 
 A file online is named the same way, and is downloaded the first time the
 project runs:
@@ -1231,7 +1234,7 @@ Every model accepts these parameters:
 | `search` | "grid", "random", or "optuna". Without it, lists are passed to the model as they are. |
 | `cv` | Number of cross-validation folds. Defaults to 5. If the dataset has groups, each fold keeps the rows of every group of its first group column together. |
 | `n_iter` | Number of combinations to try in a random or Optuna search. Defaults to 10. |
-| `scoring` | The scikit-learn scorer to compare with, such as "roc_auc". Defaults to "matthews_corrcoef" (the Matthews correlation coefficient) for a classifier and "r2" for a regression. |
+| `scoring` | The scikit-learn scorer to compare with, such as "roc_auc", or the name of an `amos` metric, such as "rmse", "matthews", or "concordance". Defaults to "matthews_corrcoef" (the Matthews correlation coefficient) for a classifier and "r2" for a regression. |
 
 With a search, every parameter given as a list is searched. In a random or
 Optuna search, a list of two numbers is a range (whole numbers are drawn from
@@ -2653,6 +2656,7 @@ alone, and takes a `folder`, a `file_name` (without its extension), and a
 | `ValueError: '...' changes the rows of the data, so it must come before the data is split` | A shaper came after a splitter. Reshape the data in the wrangler. |
 | `KeyError: the reshaped data has no columns [...], which are the label or groups` | A shaper left the data without its label or a group. Set the shaper's "label" or "groups" to those of the reshaped data. |
 | `ValueError: the dataset has no label` | A technique needs a label. Set "label" in the "general" section or pass it to `Dataset`. |
+| `ValueError: refusing to deserialize 'pickle' file ... without allow_unsafe = True` | `download` was given a pickle or joblib file, which can run code when it is loaded. Set "allow_unsafe" to true only if you trust the file's source. |
 | `ValueError: the data has not been split` | A technique asked for the test rows before a splitter was applied. |
 | `ValueError: '...' cannot use the dates or text in [...]` | A model was given text or dates. Encode them (with an encoder such as `one_hot`) or remove them (with `drop_columns`) first. |
 | `ValueError: '...' can classify, but the label is set to regress` | The model does only one task. Choose another model or set "task". |

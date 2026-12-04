@@ -11,6 +11,7 @@ import dataclasses
 from typing import Any
 
 import chrisjen
+import numpy as np
 
 from . import base
 
@@ -147,13 +148,17 @@ def _describe(item: base.Dataset) -> list[str]:
         lines.append(f'seed: {item.seed}')
     if item.is_split:
         lines.append(
-            f'split: {len(item.x_train)} training rows and '
-            f'{len(item.x_test)} test rows')
+            f'split: {len(item.train_rows)} training rows and '
+            f'{len(item.test_rows)} test rows')
     if item.model is not None:
         lines.append(f'model: {type(item.model).__name__}')
     if item.metrics:
         values = ', '.join(
-            f'{name} {value:.3f}' for name, value in item.metrics.items())
+            f'{name} {value:.3f}'
+            if isinstance(value, int | float | np.number)
+            and not isinstance(value, bool | np.bool_)
+            else f'{name} {value}'
+            for name, value in item.metrics.items())
         lines.append(f'metrics: {values}')
     if item.tables:
         lines.append(f'tables: {", ".join(item.tables)}')

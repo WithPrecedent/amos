@@ -58,10 +58,13 @@ def test_profile_describes_classes() -> None:
 
 def test_profile_finds_ordered_classes() -> None:
     data = make_numeric(rows = 300, classes = 3)
-    found = auto.profile(_split(data))
-    assert found.ordinal
+    # Plain integers and unordered strings are not assumed to be ordinal.
+    assert not auto.profile(_split(data)).ordinal
     data['target'] = data['target'].map({0: 'a', 1: 'b', 2: 'c'})
     assert not auto.profile(_split(data)).ordinal
+    data['target'] = pd.Categorical(
+        data['target'], categories = ['a', 'b', 'c'], ordered = True)
+    assert auto.profile(_split(data)).ordinal
 
 
 def test_profile_finds_overdispersed_counts() -> None:
@@ -379,9 +382,9 @@ def test_auto_sampler_chooses_from_choices_in_order() -> None:
 def test_auto_model_records_every_model_it_considered() -> None:
     dataset = _split(make_numeric(rows = 200))
     auto.AutoModel().apply(
-        dataset, choices = ['logit', 'random_forest', 'naive_bayes'])
+        dataset, choices = ['decision_tree', 'random_forest', 'naive_bayes'])
     table = dataset.tables['auto_model']
-    assert list(table.index) == ['logit', 'random_forest', 'naive_bayes']
+    assert list(table.index) == ['decision_tree', 'random_forest', 'naive_bayes']
     # Two of the features are combinations of the others.
     assert 'collinear' in table.loc['naive_bayes', 'reason']
     table = table.drop(index = 'naive_bayes')
@@ -498,7 +501,7 @@ def test_auto_model_cross_validates_only_some_candidates() -> None:
     dataset = _split(make_numeric(rows = 200))
     auto.AutoModel().apply(
         dataset,
-        choices = ['logit', 'random_forest', 'decision_tree'],
+        choices = ['random_forest', 'gradient_boosting', 'decision_tree'],
         candidates = 2,
         folds = 3)
     table = dataset.tables['auto_model']
@@ -522,7 +525,12 @@ def test_auto_model_passes_parameters_to_the_model() -> None:
 
 
 def test_auto_model_skips_models_that_cannot_be_fitted() -> None:
-    dataset = _split(make_numeric(rows = 200))
+    rng = np.random.default_rng(SEED)
+    x = rng.normal(size = (200, 4))
+    logits = 1.5 * x[:, 0] - x[:, 1] + 0.5 * x[:, 2]
+    data = pd.DataFrame(x, columns = ['x0', 'x1', 'x2', 'x3'])
+    data['target'] = (rng.random(200) < 1 / (1 + np.exp(-logits))).astype(int)
+    dataset = _split(data)
     with pytest.warns(UserWarning, match = "left out 'logit'"):
         auto.AutoModel().apply(
             dataset,
@@ -537,7 +545,8 @@ def test_auto_model_skips_models_that_cannot_be_fitted() -> None:
 def test_auto_model_names_unknown_choices() -> None:
     dataset = _split(make_numeric(rows = 200))
     auto.AutoModel().apply(
-        dataset, choices = ['no_such_model', 'standard', 'logit'], folds = 1)
+        dataset, choices = ['no_such_model', 'standard', 'random_forest'],
+        folds = 1)
     table = dataset.tables['auto_model']
     assert table.loc['no_such_model', 'reason'] == 'is not a technique'
     assert table.loc['standard', 'reason'] == 'is not a model'

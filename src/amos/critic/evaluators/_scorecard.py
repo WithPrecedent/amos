@@ -186,7 +186,7 @@ class Scorecard(_Published, Evaluator):
 
         """
         if metrics:
-            return list(metrics)
+            return [metrics] if isinstance(metrics, str) else list(metrics)
         names = list(cls.defaults.get(item.task or 'classify', ()))
         if cls._compares_groups(item):
             names.extend(cls.fairness)
@@ -287,7 +287,10 @@ class Scorecard(_Published, Evaluator):
 
         """
         defaults = self.defaults.get(item.task or 'classify', ())
-        names = list(metrics) if metrics else self._importable(defaults)
+        if isinstance(metrics, str):
+            names = [metrics]
+        else:
+            names = list(metrics) if metrics else self._importable(defaults)
         item.metrics.update(self._measure(item, names))
         return super().apply(item, metrics = metrics, **kwargs)
 
@@ -312,7 +315,7 @@ class Scorecard(_Published, Evaluator):
             or len(item.classes) != 2):  # noqa: PLR2004
             return False
         values = item.data[item.groups[0]].nunique()
-        return bool(values <= cls.fairness_limit)
+        return bool(2 <= values <= cls.fairness_limit)  # noqa: PLR2004
 
     @classmethod
     def _importable(cls, names: Sequence[str]) -> list[str]:
@@ -403,7 +406,12 @@ class Scorecard(_Published, Evaluator):
                 or item.task not in metric.tasks
                 or (metric.uses_probabilities and item.probabilities is None)):
                 continue
-            values[name] = metric.measure(item)
+            try:
+                values[name] = metric.measure(item)
+            except ValueError as error:
+                base.logger.warning(
+                    f'the scorecard could not measure {name!r}: {error}')
+                values[name] = math.nan
         return values
 
     def _shaded(self) -> int | None:
@@ -431,4 +439,4 @@ def _worst_first(score: float | None) -> float:
             branches without scores come last).
 
     """
-    return math.inf if score is None else -score
+    return math.inf if score is None or math.isnan(score) else -score

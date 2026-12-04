@@ -66,6 +66,8 @@ class DropConstant(Cleaner):
             The data, without constant columns.
 
         """
+        if data.empty:
+            return data
         constant = [
             c for c in data.columns
             if data[c].nunique(dropna = False) <= 1]  # noqa: PD101
@@ -102,7 +104,7 @@ class KeepColumns(Cleaner):
             return data
         kept = utilities.select_columns(data, columns)
         for name in [label, *groups]:
-            if name is not None and name not in kept:
+            if name is not None and name in data.columns and name not in kept:
                 kept.append(name)
         return data[kept]
 
@@ -170,14 +172,17 @@ class RenameColumns(Cleaner):
         names = {
             **dict(kwargs.pop('names', None) or {}),
             **{str(k): str(v) for k, v in kwargs.items()}}
-        # The label and groups are renamed before the data so that `replace`
-        # finds them.
-        special = [c for c in [item.label, *item.groups] if c in names]
-        if special:
-            item.data = item.data.rename(
-                columns = {c: names[c] for c in special})
-            item.groups = [names.get(g, g) for g in item.groups]
-            if item.label in names:
-                item.label = names[item.label]
+        before = item.data.shape
+        cleaned = self.clean(item.data.copy(), names = names)
+        if item.label is not None and item.label in names:
+            item.label = names[item.label]
+        if item.order is not None and item.order in names:
+            item.order = names[item.order]
+        item.groups = [names.get(g, g) for g in item.groups]
         item.kinds = {names.get(c, c): k for c, k in item.kinds.items()}
-        return super().apply(item, names = names)
+        item.replace(cleaned)
+        item.record(
+            self.name,
+            rows = [before[0], cleaned.shape[0]],
+            columns = [before[1], cleaned.shape[1]])
+        return item

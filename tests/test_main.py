@@ -53,7 +53,7 @@ def test_imported_packages_are_declared() -> None:
         for r in requirements}
     distributions = importlib.metadata.packages_distributions()
     imported = set()
-    for path in (ROOT / 'src' / 'amos').glob('*.py'):
+    for path in (ROOT / 'src' / 'amos').rglob('*.py'):
         text = path.read_text(encoding = 'utf-8')
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Import):

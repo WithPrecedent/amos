@@ -53,7 +53,7 @@ def _readme_packages() -> list[str]:
 def test_every_package_in_the_readme_has_a_test() -> None:
     packages = _readme_packages()
     assert 'scikit-learn' in packages
-    assert len(packages) == 30
+    assert len(packages) == 31
     for package in packages:
         name = IMPORT_NAMES.get(package, package.replace('-', '_'))
         assert callable(globals().get(f'test_{name}')), package
@@ -98,6 +98,22 @@ def test_category_encoders() -> None:
     codes = dataset.y_train.map({'no': 0, 'yes': 1})
     amos.encoders.Target().apply(dataset, columns = ['region'])
     expected = encoders.TargetEncoder().fit(train, codes).transform(region)
+    np.testing.assert_allclose(
+        dataset.data['region'].to_numpy(), expected['region'].to_numpy())
+
+
+def test_logit_encode() -> None:
+    requires('logit_encode')
+    logit_encode = importlib.import_module('logit_encode')
+    dataset = _mixed()
+    train = dataset.x_train[['region']]
+    test = dataset.x_test[['region']]
+    codes = dataset.y_train.map({'no': 0, 'yes': 1})
+    amos.encoders.LogitEncode().apply(dataset, columns = ['region'])
+    encoder = logit_encode.LogitEncoder(random_state = SEED).fit(train, codes)
+    expected = pd.concat([
+        encoder.transform(train, codes),
+        encoder.transform(test)]).reindex(dataset.data.index)
     np.testing.assert_allclose(
         dataset.data['region'].to_numpy(), expected['region'].to_numpy())
 
@@ -562,14 +578,18 @@ def test_mlxtend(classified: amos.Dataset) -> None:
     requires('mlxtend')
     feature_selection = importlib.import_module('mlxtend.feature_selection')
     linear_model = importlib.import_module('sklearn.linear_model')
+    model_selection = importlib.import_module('sklearn.model_selection')
     x_train, y_train = classified.x_train, classified.y_train
     amos.selectors.SequentialSelection().apply(
         classified, k_features = 3, cv = 3)
+    # A dataset with a seed shuffles its folds with it (see `search_folds`).
+    folds = model_selection.StratifiedKFold(
+        n_splits = 3, shuffle = True, random_state = SEED)
     selector = feature_selection.SequentialFeatureSelector(
         linear_model.LogisticRegression(max_iter = 1000, random_state = SEED),
         k_features = 3,
         scoring = 'matthews_corrcoef',
-        cv = 3).fit(x_train, y_train)
+        cv = folds).fit(x_train, y_train)
     assert classified.features == list(selector.k_feature_names_)
     table = classified.tables['sequential_selection_search'].set_index('size')
     for size, subset in selector.get_metric_dict().items():

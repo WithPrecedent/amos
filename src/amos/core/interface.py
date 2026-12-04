@@ -38,7 +38,7 @@ _SCORECARD_FORMATS: tuple[tuple[str, str], ...] = (
 # Settings of a worker that only a design that compares paths uses, which the
 # winning settings drop when they make a contest a flow.
 _COMPARISON_SETTINGS: tuple[str, ...] = (
-    'design', 'criterion', 'conserve_memory')
+    'design', 'criterion', 'conserve_memory', 'n_jobs')
 # Parameters of a model that only its hyperparameter search uses.
 _SEARCH_PARAMETERS: tuple[str, ...] = ('search', 'cv', 'n_iter', 'scoring')
 # Packages that `bobbie` needs to write the settings files of some formats,
@@ -173,10 +173,12 @@ class Project(chrisjen.Project):
             A `Project` instance.
 
         """
-        if isinstance(idea, Mapping) and not isinstance(idea, chrisjen.Idea):
-            # A copy, so that filling in pipelines does not change the
-            # caller's settings.
-            idea = dict(idea)
+        if isinstance(idea, chrisjen.Idea):
+            idea = copy.deepcopy(idea)
+        elif isinstance(idea, Mapping):
+            # A deep copy, so that filling in pipelines does not change the
+            # caller's settings or nested sections.
+            idea = copy.deepcopy(dict(idea))
         if not isinstance(idea, chrisjen.Idea):
             # bobbie annotates `create` as returning its base class, but it
             # returns an instance of the class it is called on.
@@ -230,7 +232,10 @@ class Project(chrisjen.Project):
             base.using_model_specific_techniques(
                 self.model_specific_techniques)):
             result = super().apply(copy.deepcopy(dataset), **kwargs)
-        if self.idea.get('files', {}).get('export_results', False):
+        export_results = base._validate_switch(
+            self.idea.get('files', {}).get('export_results', False),
+            'export_results')
+        if export_results:
             self.export()
         return result
 
@@ -289,15 +294,22 @@ class Project(chrisjen.Project):
         if not isinstance(result, base.Dataset):
             message = f'only a Dataset can be exported, not {type(result)}'
             raise TypeError(message)
+        # Validate replication_format before creating folders or writing files.
+        extension, kind = self._replication_format(replication_format)
+        winning = self.winning_settings()
+        if winning is not None and kind in _SETTINGS_WRITERS:
+            utilities.import_tool(_SETTINGS_WRITERS[kind])
         if folder is None:
-            folder = pathlib.Path(self.clerk.output_folder) / self.id
+            safe_id = utilities.safe_filename(self.id, fallback = 'run')
+            folder = pathlib.Path(self.clerk.output_folder) / safe_id
         folder = pathlib.Path(folder).resolve()
         for path in (folder, folder / 'tables', folder / 'figures'):
             path.mkdir(parents = True, exist_ok = True)
         report = '' if self.report is None else self.report.contents
         self._save_text(report or '', folder, 'report.txt')
         self._save_json(dict(self.idea), folder, 'settings.json')
-        self.export_replication(folder, file_format = replication_format)
+        if winning is not None:
+            self._write_replication(winning, folder, None, extension, kind)
         self._save_json(
             utilities.environment(gpu = result.use_gpu),
             folder,
@@ -311,24 +323,24 @@ class Project(chrisjen.Project):
         for name, table in result.tables.items():
             self._save_table(table, folder / 'tables', name)
         for name, figure in result.figures.items():
+            safe_name = utilities.safe_filename(str(name), fallback = 'figure')
+            figure_path = utilities.safe_path(
+                folder / 'figures', f'{safe_name}.png')
             self.clerk.save(
                 figure,
-                folder = folder / 'figures',
-                file_name = name,
+                file_path = figure_path,
                 file_format = 'png',
                 dpi = options._FIGURE_DPI)
+        formats = ['csv', 'md'] + [
+            ext for ext, package in _SCORECARD_FORMATS
+            if utilities.importable(package)]
         if result.predictions is not None:
-            # The Word and image versions are saved if their optional
-            # packages are installed.
-            formats = ['csv', 'md'] + [
-                extension for extension, package in _SCORECARD_FORMATS
-                if utilities.importable(package)]
             self.scorecard.export(folder, name = 'scorecard', formats = formats)
-            for node in _nodes(self.workflow):
-                if (
-                    isinstance(node, evaluators.RegressionTable)
-                    and node.table is not None):
-                    node.export(folder, formats = formats)
+        for node in self._all_nodes():
+            if (
+                isinstance(node, evaluators.RegressionTable)
+                and node.table is not None):
+                node.export(folder, formats = formats)
         if data:
             self._save_table(result.data, folder, 'data')
         return folder
@@ -369,17 +381,7 @@ class Project(chrisjen.Project):
                 workflow has a winner (and so no file is saved).
 
         """
-        if file_format is None:
-            file_format = self.idea.get('files', {}).get(
-                'replication_format', options._REPLICATION_FORMAT)
-        extension = str(file_format).lower().removeprefix('.')
-        kind = bobbie.options.file_type(extension)
-        if kind is None:
-            known = ', '.join(bobbie.options.file_extensions())
-            message = (
-                f'settings cannot be saved as {file_format!r}: the formats '
-                f'are {known}')
-            raise ValueError(message)
+        extension, kind = self._replication_format(file_format)
         winning = self.winning_settings()
         if winning is None:
             return None
@@ -387,16 +389,12 @@ class Project(chrisjen.Project):
             # Raises an error that names the extra to install.
             utilities.import_tool(_SETTINGS_WRITERS[kind])
         if folder is None:
-            folder = pathlib.Path(self.clerk.output_folder) / self.id
+            safe_id = utilities.safe_filename(self.id, fallback = 'run')
+            folder = pathlib.Path(self.clerk.output_folder) / safe_id
         folder = pathlib.Path(folder).resolve()
         folder.mkdir(parents = True, exist_ok = True)
-        name = file_name or f'{self.name}{options._REPLICATION_SUFFIX}'
-        path = folder / f'{name}.{extension}'
-        # json cannot store some values (such as a function named in the
-        # settings), which are saved as their `str`, as in "settings.json".
-        writing = {'default': str} if kind == 'json' else {}
-        winning.to_file(path, **writing)
-        return path
+        return self._write_replication(
+            winning, folder, file_name, extension, kind)
 
     def winning_settings(self) -> chrisjen.Idea | None:
         """Returns settings that repeat only the winning path of each contest.
@@ -439,13 +437,17 @@ class Project(chrisjen.Project):
             winner = worker.winner or _recorded_winner(worker, history)
             if winner is not None:
                 winners[worker] = winner
-        if not winners:
+        searched = any(
+            entry.get('search') and entry.get('parameters')
+            for entry in history)
+        if not winners and not searched:
             return None
         idea = copy.deepcopy(self.idea)
         losers = []
         for worker, winner in winners.items():
             losers.extend(_keep_winning_path(idea, worker, winner))
-        _drop_losing_settings(idea, losers)
+        if losers:
+            _drop_losing_settings(idea, losers)
         _pin_searched_parameters(idea, self.workflow, history)
         for name, section in list(idea.contents.items()):
             if isinstance(section, Mapping) and 'pipeline' in section:
@@ -480,7 +482,7 @@ class Project(chrisjen.Project):
             message = f'only a Dataset has a scorecard, not {type(self.result)}'
             raise TypeError(message)
         made = [
-            node for node in _nodes(self.workflow)
+            node for node in self._all_nodes()
             if isinstance(node, evaluators.Scorecard)
             and node.table is not None]
         if made:
@@ -488,6 +490,50 @@ class Project(chrisjen.Project):
         return evaluators.Scorecard.create(self.result)
 
     """ Private Methods """
+
+    def _all_nodes(self) -> list[Any]:
+        """Returns every node in the workflow and model-specific techniques."""
+        found = list(_nodes(self.workflow))
+        for groups in self.model_specific_techniques.values():
+            for nodes in groups.values():
+                for node in nodes:
+                    found.append(node)
+                    found.extend(_nodes(node))
+        return found
+
+    def _replication_format(
+        self,
+        file_format: str | None) -> tuple[str, str]:
+        """Validates and returns `(extension, bobbie_kind)` for replication."""
+        if file_format is None:
+            file_format = (
+                self.idea.get('files', {}).get('replication_format')
+                or options._REPLICATION_FORMAT)
+        extension = str(file_format).lower().removeprefix('.')
+        kind = bobbie.options.file_type(extension)
+        if kind is None:
+            known = ', '.join(bobbie.options.file_extensions())
+            message = (
+                f'settings cannot be saved as {file_format!r}: the formats '
+                f'are {known}')
+            raise ValueError(message)
+        return extension, kind
+
+    def _write_replication(
+        self,
+        winning: chrisjen.Idea,
+        folder: pathlib.Path,
+        file_name: str | None,
+        extension: str,
+        kind: str) -> pathlib.Path:
+        """Writes `winning` settings to `folder` in the validated format."""
+        raw_name = file_name or f'{self.name}{options._REPLICATION_SUFFIX}'
+        safe_name = utilities.safe_filename(
+            raw_name, fallback = f'project{options._REPLICATION_SUFFIX}')
+        path = utilities.safe_path(folder, f'{safe_name}.{extension}')
+        writing = {'default': str} if kind == 'json' else {}
+        winning.to_file(path, **writing)
+        return path
 
     def _has_loader(self) -> bool:
         """Returns whether the workflow has a loader, which loads the data.
@@ -525,10 +571,11 @@ class Project(chrisjen.Project):
             name: file name, without its extension.
 
         """
+        safe_name = utilities.safe_filename(str(name), fallback = 'table')
+        file_path = utilities.safe_path(folder, f'{safe_name}.csv')
         self.clerk.save(
             table,
-            folder = folder,
-            file_name = name,
+            file_path = file_path,
             file_format = 'csv',
             encoding = 'utf-8',
             header = True,
@@ -543,10 +590,10 @@ class Project(chrisjen.Project):
             name: file name, with its extension.
 
         """
+        file_path = utilities.safe_path(folder, name)
         self.clerk.save(
             text,
-            folder = folder,
-            file_name = name,
+            file_path = file_path,
             file_format = 'text',
             encoding = 'utf-8')
 
@@ -700,11 +747,18 @@ def _drop_losing_settings(
         name for names in [*idea.techniques.values(), *idea.steps.values()]
         for name in names}
     used.update(str(name) for name in idea.criteria.values())
+    # Preserve techniques referenced by winning models' model-specific settings.
+    for kept in list(used):
+        params = contents.get(f'{kept}_parameters')
+        if isinstance(params, Mapping):
+            for key in base._MODEL_SPECIFIC_GENRES:
+                if key in params:
+                    used.update(chrisjen.utilities.listify_names(params[key]))
     unused = {technique for technique, _ in losers} - used
     for technique in unused:
         contents.pop(f'{technique}_parameters', None)
         if technique in idea.workers:
-            del contents[technique]
+            contents.pop(technique, None)
     groups = contents.get('feature_groups')
     if isinstance(groups, Mapping) and unused & set(groups):
         contents['feature_groups'] = {
@@ -864,13 +918,16 @@ def _pin_searched_parameters(
         technique = str(entry['technique'])
         chosen = _chosen_parameters(entry['parameters'])
         names = [f'{technique}_parameters']
+        for worker in [workflow, *_nodes(workflow)]:
+            if isinstance(worker, chrisjen.Worker):
+                names.append(f'{worker.name}_parameters')
         for node in _nodes(workflow):
             parts = utilities.technique_and_step(node)
             if parts is not None and parts[0] == technique:
                 step = parts[1]
                 names.extend([
                     f'{step}_parameters', f'{technique}_{step}_parameters'])
-        for name in names:
+        for name in dict.fromkeys(names):
             section = contents.get(name)
             if not isinstance(section, Mapping):
                 continue
@@ -883,16 +940,25 @@ def _pin_searched_parameters(
 
 
 def _plain(value: Any) -> Any:
-    """Returns `value` as a plain Python value, if it is a `numpy` value.
+    """Returns `value` as a plain Python value, recursing into containers.
 
     Args:
         value: a value, such as a parameter that a search chose.
 
     Returns:
-        The Python value of a `numpy` value, or `value` itself.
+        The Python value of a `numpy` value (recursively for lists, tuples,
+            and dicts), or `value` itself.
 
     """
-    return value.item() if isinstance(value, np.generic) else value
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_plain(v) for v in value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    return value
 
 
 def _predictions(item: base.Dataset) -> pd.DataFrame:

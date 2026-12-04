@@ -142,17 +142,32 @@ class Bambi(Model):
                 posteriors of its coefficients and random effects.
 
         """
+        if kwargs.get('formula') is None:
+            kwargs = _with_groups(item, kwargs)
         item = super().apply(
             item,
             search = search,
             cv = cv,
             n_iter = n_iter,
             scoring = scoring,
-            **_with_groups(item, kwargs))
+            **kwargs)
         effects = item.model.random_effects()
         if not effects.empty:
             item.tables[f'{self.name}_random_effects'] = effects
         return item
+
+    def _extra_columns(
+        self,
+        item: base.Dataset,
+        parameters: Mapping[str, Any]) -> list[str]:
+        """Includes columns referenced in a custom formula alongside groups."""
+        extras = super()._extra_columns(item, parameters)
+        formula = parameters.get('formula')
+        if isinstance(formula, str):
+            for col in item.groups:
+                if col in item.data.columns and col not in extras:
+                    extras.append(col)
+        return extras
 
     def _prepare(
         self,
@@ -637,6 +652,7 @@ class Gpboost(Model):
 
     package: ClassVar[str] = 'gpboost'
     complexity: ClassVar[int] = 3
+    needs: ClassVar[tuple[str, ...]] = ('binary_label',)
 
     tools: ClassVar[Mapping[str, Any]] = {
         'classify': GaussianProcessBoosting,
@@ -675,7 +691,7 @@ class Gpboost(Model):
                 variances of its random effects.
 
         """
-        if kwargs.get('coordinates') is None:
+        if not kwargs.get('coordinates'):
             kwargs = _with_groups(item, kwargs)
         item = super().apply(
             item,

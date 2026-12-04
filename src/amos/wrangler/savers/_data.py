@@ -105,11 +105,17 @@ class SaveData(Saver):
         if table_format:
             kind = _format_named(str(table_format), clerk)
         dataset_path = folder / f'{file_name}.{_DATASET_FORMAT}'
-        clerk.save(
-            item,
-            file_path = dataset_path,
-            file_format = _DATASET_FORMAT,
-            compress = compress)
+        temp_path = folder / f'.{file_name}.{_DATASET_FORMAT}.tmp'
+        try:
+            clerk.save(
+                item,
+                file_path = temp_path,
+                file_format = _DATASET_FORMAT,
+                compress = compress)
+            temp_path.replace(dataset_path)
+        except BaseException:
+            temp_path.unlink(missing_ok = True)
+            raise
         paths = [dataset_path]
         if kind is not None:
             extension = _extension_of(kind)
@@ -123,7 +129,7 @@ class SaveData(Saver):
                     file_path = table_path,
                     file_format = kind,
                     **parameters)
-            except (ImportError, TypeError, ValueError) as error:
+            except (ImportError, NotImplementedError, TypeError, ValueError) as error:
                 warnings.warn(
                     f'{self.name!r} saved the dataset in {dataset_path}, but '
                     f'not its data as a {table_format} table: {error}. Set '

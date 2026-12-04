@@ -567,7 +567,10 @@ classes. The pipelines for inference ("_inference" and "panel_") do
 neither: they keep the coefficients in the units of the features and the
 real share of each class (balancing would distort the coefficients and
 their standard errors), and they encode each categorical feature against
-its first level, so its coefficients are differences from that level. The
+its first level, so its coefficients are differences from that level. They
+never encode a feature by the mean label (which would leak the label into
+the features and make the standard errors and p-values wrong): a feature
+with many levels is encoded by how often each level occurs instead. The
 panel pipelines need "groups".
 
 Every model also has a pipeline of its own for each task that it can do,

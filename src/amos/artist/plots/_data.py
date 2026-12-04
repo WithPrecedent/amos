@@ -125,7 +125,11 @@ class BoxPlots(Plot):
 
         """
         seaborn = utilities.import_tool('seaborn')
-        columns = list(item.numerics if columns is None else columns)[:limit]
+        selected = (
+            item.numerics if columns is None
+            else [columns] if isinstance(columns, str)
+            else columns)
+        columns = list(selected)[:limit]
         if split:
             data, by, order = _split(item, by)
         else:
@@ -230,14 +234,18 @@ class CountPlots(Plot):
         seaborn = utilities.import_tool('seaborn')
         if columns is None:
             columns = [*item.categoricals, *item.booleans]
+        elif isinstance(columns, str):
+            columns = [columns]
         columns = list(columns)[:limit]
         data, by, order = _split(item, by)
         grid = _grid(figure, len(columns))
         for number, (axes, column) in enumerate(
             zip(grid, columns, strict = True)):
             values = data[column].astype(str)
+            frame = data.copy()
+            frame[column] = values
             seaborn.countplot(
-                data = data.assign(**{column: values}),
+                data = frame,
                 y = column,
                 hue = by,
                 order = list(values.value_counts().index[:top]),
@@ -310,7 +318,11 @@ class DistributionFits(Plot):
         """
         ticker = importlib.import_module('matplotlib.ticker')
         drawn: dict[str, np.ndarray] = {}
-        for column in item.data.columns if columns is None else columns:
+        selected = (
+            item.data.columns if columns is None
+            else [columns] if isinstance(columns, str)
+            else columns)
+        for column in selected:
             values = describers._numbers(item.data[column])
             if values is not None and values.size > 0:
                 drawn[column] = values
@@ -391,8 +403,11 @@ class DistributionPlots(Plot):
         """
         dates = importlib.import_module('matplotlib.dates')
         ticker = importlib.import_module('matplotlib.ticker')
-        columns = list(item.data.columns if columns is None else columns)
-        columns = columns[:limit]
+        selected = (
+            item.data.columns if columns is None
+            else [columns] if isinstance(columns, str)
+            else columns)
+        columns = list(selected)[:limit]
         for axes, column in zip(
             _grid(figure, len(columns)), columns, strict = True):
             values = item.data[column].dropna()
@@ -405,7 +420,9 @@ class DistributionPlots(Plot):
                 axes.xaxis.set_major_formatter(
                     dates.ConciseDateFormatter(locator))
             elif kind == 'numerics':
-                axes.hist(values, bins = bins)
+                finite = values.astype(float)
+                finite = finite[np.isfinite(finite)]
+                axes.hist(finite, bins = bins)
                 axes.xaxis.set_major_locator(ticker.MaxNLocator(nbins = 4))
                 # Large numbers would run into each other side by side.
                 axes.tick_params(axis = 'x', labelrotation = 90)
@@ -495,13 +512,20 @@ class Histograms(Plot):
             **kwargs: not used.
 
         """
-        columns = list(item.numerics if columns is None else columns)[:limit]
+        selected = (
+            item.numerics if columns is None
+            else [columns] if isinstance(columns, str)
+            else columns)
+        columns = list(selected)[:limit]
         for axes, column in zip(
             _grid(figure, len(columns)), columns, strict = True):
             values = item.data[column].dropna()
             if pd.api.types.is_bool_dtype(values.dtype):
                 # `matplotlib` cannot put booleans in bins.
                 values = values.astype(int)
+            else:
+                values = values.astype(float)
+                values = values[np.isfinite(values)]
             axes.hist(values, bins = bins)
             axes.set_title(str(column), fontsize = 'small')
 
@@ -631,7 +655,12 @@ class MissingHeatmap(Plot):
 
         """
         seaborn = utilities.import_tool('seaborn')
-        data = item.data if columns is None else item.data[list(columns)]
+        if columns is None:
+            data = item.data
+        elif isinstance(columns, str):
+            data = item.data[[columns]]
+        else:
+            data = item.data[list(columns)]
         missing = data.isna()
         if columns is None:
             missing = missing.loc[:, missing.any()]
@@ -703,7 +732,14 @@ class PairPlot(Plot):
 
         """
         seaborn = utilities.import_tool('seaborn')
-        columns = list(item.numerics if columns is None else columns)[:limit]
+        selected = (
+            item.numerics if columns is None
+            else [columns] if isinstance(columns, str)
+            else columns)
+        columns = list(selected)[:limit]
+        if not columns:
+            message = 'pair_plot needs at least one numeric column'
+            raise ValueError(message)
         data, by, order = _split(item, by)
         data = data.sample(min(rows, len(data)), random_state = item.seed)
         count = len(columns)
@@ -847,7 +883,12 @@ def _draw_fit(
     """
     low, high = float(values.min()), float(values.max())
     if hasattr(fitted, 'pmf'):
-        points = np.arange(math.floor(low), math.ceil(high) + 1)
+        span = math.ceil(high) - math.floor(low) + 1
+        if span <= 1000:  # noqa: PLR2004
+            points = np.arange(math.floor(low), math.ceil(high) + 1)
+        else:
+            points = np.unique(
+                np.rint(np.linspace(math.floor(low), math.ceil(high), 200)))
         # A histogram's bars can hold several whole numbers each.
         expected = fitted.pmf(points) * values.size * width
         axes.plot(points, expected, color = 'C1', marker = 'o', markersize = 2)
@@ -889,4 +930,6 @@ def _split(
         order = [str(c) for c in item.classes]
     else:
         order = sorted(values.dropna().unique())
-    return data.assign(**{by: values}), by, order
+    frame = data.copy()
+    frame[by] = values
+    return frame, by, order

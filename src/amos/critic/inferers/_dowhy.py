@@ -24,6 +24,7 @@ import pandas as pd
 
 from ...core import base, utilities
 from ._base import (
+    _Z_95,
     Inference,
     Inferer,
     _estimates,
@@ -192,10 +193,10 @@ class Dowhy(Inferer, abc.ABC):
         if self.bootstrapped:
             interval = estimate.get_confidence_intervals(
                 num_simulations = simulations)
-            error = estimate.get_standard_error(num_simulations = simulations)
-        else:
-            interval = estimate.get_confidence_intervals()
-            error = estimate.get_standard_error()
+            lower, upper = (float(v) for v in np.ravel(interval)[:2])
+            return lower, upper, (upper - lower) / (2 * _Z_95)
+        interval = estimate.get_confidence_intervals()
+        error = estimate.get_standard_error()
         lower, upper = (float(v) for v in np.ravel(interval)[:2])
         return lower, upper, float(np.ravel(error)[0])
 

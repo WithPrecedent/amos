@@ -53,7 +53,8 @@ class Clerk(nagata.FileManager):
 
     Each folder can be set in the "files" section of a project's settings
     (relative folders are in `root_folder`), and the folders are made if
-    they do not exist.
+    they do not exist. The formats of files that the clerk knows are in its
+    `framework`, a field that it takes from `nagata.FileManager`.
 
     Args:
         root_folder: the workspace, which relative folders are in. Defaults
@@ -64,8 +65,6 @@ class Clerk(nagata.FileManager):
             the input folder.
         output_folder: the folder in which each run's results are saved.
             Defaults to `options._STUDIES_FOLDER` ("studies").
-        framework: the formats of files that the clerk knows (see
-            `nagata.FileManager`).
         data_subfolder: the subfolder of `input_folder` that holds the
             project's data (such as "crime/nibrs"), which becomes the input
             folder. Defaults to `None`, which uses `input_folder` itself.
@@ -94,9 +93,21 @@ class Clerk(nagata.FileManager):
         root = workspace() if self.root_folder is None else self.root_folder
         self.root_folder = pathlib.Path(root).expanduser()
         self.root_folder.mkdir(parents = True, exist_ok = True)
+        aliases = {'root', 'input', 'interim', 'output'}
+        for field in ('input_folder', 'interim_folder', 'output_folder'):
+            value = getattr(self, field)
+            if isinstance(value, str) and value in aliases:
+                continue
+            path = pathlib.Path(value).expanduser()
+            if not path.is_absolute():
+                path = self.root_folder / path
+            setattr(self, field, path)
         if self.data_subfolder:
-            self.input_folder = (
-                self.root_folder / self.input_folder / self.data_subfolder)
+            base_input = (
+                self.root_folder if self.input_folder == 'root'
+                else pathlib.Path(self.input_folder))
+            self.input_folder = base_input / pathlib.Path(
+                self.data_subfolder).expanduser()
         super().__post_init__()
 
 
@@ -123,7 +134,7 @@ def workspace(start: pathlib.Path | str | None = None) -> pathlib.Path:
     named = os.environ.get(options._WORKSPACE_VARIABLE)
     if named:
         return pathlib.Path(named).expanduser()
-    folder = pathlib.Path(start or pathlib.Path.cwd()).resolve()
+    folder = pathlib.Path(start or pathlib.Path.cwd()).expanduser().resolve()
     for path in (folder, *folder.parents):
         if path.name == options._CODE_FOLDER:
             return path.parent

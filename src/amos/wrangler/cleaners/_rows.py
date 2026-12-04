@@ -17,6 +17,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ...core import utilities
@@ -25,6 +26,12 @@ from ._base import Cleaner
 # The start of a condition of `filter_rows` that compares a column to a value:
 # an operator, or "in" or "not in" as words.
 _COMPARISON: re.Pattern[str] = re.compile(r'(==|!=|<=|>=|<|>|in\b|not\s+in\b)')
+# A plain numeric literal (integer, float, scientific notation, or signed).
+_NUMBER: re.Pattern[str] = re.compile(
+    r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
+# A plain identifier or quoted/backticked expression token.
+_SIMPLE_TOKEN: re.Pattern[str] = re.compile(
+    r"^(?:[A-Za-z_]\w*|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`)$")
 
 
 @dataclasses.dataclass
@@ -57,6 +64,8 @@ class DropDuplicates(Cleaner):
         subset = (
             None if columns is None
             else utilities.select_columns(data, columns))
+        if subset == []:
+            return data
         return data.drop_duplicates(subset = subset)
 
 
@@ -146,10 +155,20 @@ class FilterRows(Cleaner):
         if not parts:
             return data
         joined = ' and '.join(f'({p})' for p in parts)
-        return data.query(utilities.quote_bare_values(joined, data))
+        return data.query(
+            utilities.quote_bare_values(joined, data),
+            local_dict = {},
+            global_dict = {})
 
 
 """ Private Functions """
+
+
+def _format_rhs(text: str) -> str:
+    """Returns `text` formatted safely as the right-hand side of a query."""
+    if _NUMBER.match(text) or _SIMPLE_TOKEN.match(text):
+        return text
+    return repr(text)
 
 
 def _condition_query(column: str, condition: Any) -> str:
@@ -167,12 +186,17 @@ def _condition_query(column: str, condition: Any) -> str:
     """
     name = f'`{column}`'
     if isinstance(condition, list | tuple | set):
-        return f'{name} in {list(condition)!r}'
+        items = [
+            v.item() if isinstance(v, np.generic) else v for v in condition]
+        return f'{name} in {items!r}'
+    if isinstance(condition, np.generic):
+        return f'{name} == {condition.item()!r}'
     if not isinstance(condition, str):
         return f'{name} == {condition!r}'
     text = condition.strip()
     if _COMPARISON.match(text):
         return f'{name} {text}'
     if text.startswith('not '):
-        return f'{name} != {text[4:].strip()}'
-    return f'{name} == {text}'
+        rest = text[4:].strip()
+        return f'{name} != {_format_rhs(rest)}'
+    return f'{name} == {_format_rhs(text)}'

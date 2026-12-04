@@ -52,10 +52,24 @@ class Sampler(base.Operation, abc.ABC):
             The resampled dataset.
 
         """
+        if not item.is_split:
+            message = (
+                f'{self.name!r} must be applied after a splitter so synthetic '
+                f'rows do not leak into the test set'
+            )
+            raise ValueError(message)
         before = _class_counts(item.y_train)
         tool = self._make_tool(item, kwargs)
         x, y = tool.fit_resample(item.x_train, item.y_train)
         origins = getattr(tool, 'sample_indices_', None)
+        if origins is None:
+            for cleaner in (
+                getattr(tool, 'enn_', None), getattr(tool, 'tomek_', None)):
+                indices = getattr(cleaner, 'sample_indices_', None)
+                if indices is not None:
+                    count = len(item.x_train)
+                    origins = np.where(indices < count, indices, -1)
+                    break
         if origins is None:
             origins = _leading_copies(item.x_train, x)
         item.resample(x, y, origins = origins)

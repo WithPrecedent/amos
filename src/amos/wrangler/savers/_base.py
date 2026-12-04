@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import nagata
 
-from ...core import base, clerks
+from ...core import base, clerks, utilities
 
 if TYPE_CHECKING:
     import chrisjen
@@ -160,7 +160,12 @@ class Saver(base.Operation, abc.ABC):
             rows = rows,
             columns = columns)
         entry = item.history[-1]
-        paths = self.save(item, target, name, **kwargs)
+        try:
+            paths = self.save(item, target, name, **kwargs)
+        except BaseException:
+            if item.history and item.history[-1] is entry:
+                item.history.pop()
+            raise
         entry['files'] = [str(path) for path in paths]
         return item
 
@@ -178,8 +183,9 @@ class Saver(base.Operation, abc.ABC):
                 branch, made safe for a file name.
 
         """
-        name = file_name or '_'.join(
+        raw = file_name or '_'.join(
             part for part in (self.project_name, self.name) if part)
+        name = utilities.safe_filename(raw, fallback = 'dataset')
         branch = base._BRANCH.get()
         if branch:
             name = f'{name}_{_safe_label(branch)}'

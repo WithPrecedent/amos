@@ -7,6 +7,7 @@ site_description: Automated Modeling for Open Scholarship
 site_url: https://WithPrecedent.github.io/amos
 repo_name: WithPrecedent/amos
 repo_url: https://github.com/WithPrecedent/amos
+edit_uri: edit/main/docs/
 watch: [
   mkdocs.yml,
   README.md,

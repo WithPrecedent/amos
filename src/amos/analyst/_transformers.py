@@ -78,13 +78,18 @@ class Transformer(base.Operation, abc.ABC):
     # Whether the tool takes one column at a time (as skrub's encoders do), so
     # that a copy of it is fitted to each column.
     columnwise: ClassVar[bool] = False
+    # Target encoders that leave each training row's own label out (such as
+    # `LeaveOneOut` and `CatBoost`) need `y` when transforming training rows.
+    uses_target_on_train: ClassVar[bool] = False
+    # Target encoders that require one-vs-rest wrapping on 3+ class labels.
+    multiclass_ovr: ClassVar[bool] = False
 
     """ Public Methods """
 
     def apply(
         self,
         item: base.Dataset,
-        columns: Sequence[str] | None = None,
+        columns: Sequence[str] | str | None = None,
         **kwargs: Any) -> base.Dataset:
         """Fits the transformer to the training rows and transforms every row.
 
@@ -98,8 +103,13 @@ class Transformer(base.Operation, abc.ABC):
             The transformed dataset.
 
         """
-        columns = self.select(item) if columns is None else list(columns)
-        if not columns:
+        if columns is None:
+            selected = self.select(item)
+        elif isinstance(columns, str):
+            selected = [columns]
+        else:
+            selected = list(columns)
+        if not selected:
             item.record(
                 self.name,
                 tool = utilities.describe_tool(self.contents),
@@ -109,18 +119,47 @@ class Transformer(base.Operation, abc.ABC):
         tool = self._make_tool(item, kwargs)
         if self.columnwise:
             tool = ColumnWise(transformer = tool)
+        elif (
+            self.multiclass_ovr
+            and item.task == 'classify'
+            and item.has_label
+            and len(item.classes) > 2):  # noqa: PLR2004
+            wrapper = utilities.import_tool(
+                'category_encoders.wrapper.PolynomialWrapper')
+            tool = wrapper(tool)
         _use_pandas_output(tool)
-        self._fit(tool, item.x_train[columns], _target(item))
-        values = self._to_frame(
-            tool.transform(item.data[columns]), tool, columns, item.data.index)
-        item.update_features(columns, values)
+        target = _target(item)
+        self._fit(tool, item.x_train[selected], target)
+        if self.uses_target_on_train and target is not None:
+            train_out = self._to_frame(
+                tool.transform(item.x_train[selected], target),
+                tool,
+                selected,
+                item.train_rows)
+            if item.is_split:
+                test_out = self._to_frame(
+                    tool.transform(item.x_test[selected]),
+                    tool,
+                    selected,
+                    item.test_rows)
+                values = pd.concat([train_out, test_out]).reindex(
+                    item.data.index)
+            else:
+                values = train_out.reindex(item.data.index)
+        else:
+            values = self._to_frame(
+                tool.transform(item.data[selected]),
+                tool,
+                selected,
+                item.data.index)
+        item.update_features(selected, values)
         item.fitted[self.name] = tool
         item.record(
             self.name,
             tool = utilities.describe_tool(
                 tool if self.contents is None else self.contents),
             parameters = utilities.parameters_of(tool),
-            columns = columns,
+            columns = selected,
             created = list(values.columns))
         return item
 
@@ -286,8 +325,13 @@ class ColumnWise:
         for column, transformer in self.transformers_.items():
             output = transformer.transform(x[column])
             if not isinstance(output, pd.DataFrame):
+                if hasattr(output, 'toarray'):
+                    output = output.toarray()
+                array = np.asarray(output)
+                if array.ndim == 1:
+                    array = array[:, None]
                 output = pd.DataFrame(
-                    np.asarray(output),
+                    array,
                     columns = transformer.get_feature_names_out())
             output.index = x.index
             outputs.append(output)
@@ -324,16 +368,21 @@ def _target(item: base.Dataset) -> pd.Series | None:
         item: the dataset.
 
     Returns:
-        The training labels, with text classes replaced by their position in
+        The training labels, with binary labels mapped to 0/1 and non-numeric
+            classification labels mapped to their position in
             `Dataset.classes`, or `None` if there is no label.
 
     """
-    if item.label is None:
+    if not item.has_label:
         return None
     y = item.y_train
-    if item.task == 'classify' and not pd.api.types.is_numeric_dtype(y.dtype):
-        positions = {c: i for i, c in enumerate(item.classes)}
-        y = y.map(positions)
+    if item.task == 'classify':
+        classes = item.classes
+        if len(classes) == 2:  # noqa: PLR2004
+            y = (y == classes[1]).astype(int)
+        elif not pd.api.types.is_numeric_dtype(y.dtype):
+            positions = {c: i for i, c in enumerate(classes)}
+            y = y.map(positions)
     return y
 
 

@@ -9,6 +9,7 @@ import ctypes
 import dataclasses
 import json
 import pathlib
+import warnings
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
@@ -116,11 +117,11 @@ def _forget_gpus(
     monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Runs each test in its own folder, looking for GPUs again."""
     monkeypatch.chdir(tmp_path)
-    # A test may replace `gpus`, so the one whose answer is kept is saved.
-    found = utilities.gpus
-    found.cache_clear()
+    # A test may replace `gpus`, so the cache of the driver's answer (kept by
+    # `_gpus`) is cleared directly.
+    utilities._gpus.cache_clear()
     yield
-    found.cache_clear()
+    utilities._gpus.cache_clear()
 
 
 @pytest.fixture
@@ -301,10 +302,13 @@ def test_a_model_that_fails_on_the_gpu_is_fitted_on_the_cpu(
 def test_other_errors_are_raised(
     gpu: None,
     on_device: type[amos.Model]) -> None:
-    with (
-        pytest.warns(UserWarning, match = 'could not be fitted on the GPU'),
-        pytest.raises(ValueError, match = 'the data is wrong')):
-        on_device().apply(_dataset(), fails = 'always')
+    # The model is not said to be fitted on the CPU instead when that fails
+    # too: the fallback is only reported once it works.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            'error', message = '.*could not be fitted on the GPU')
+        with pytest.raises(ValueError, match = 'the data is wrong'):
+            on_device().apply(_dataset(), fails = 'always')
     with pytest.raises(ValueError, match = 'the data is wrong'):
         on_device().apply(_dataset(use_gpu = False), fails = 'always')
 

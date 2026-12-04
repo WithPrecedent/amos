@@ -36,9 +36,12 @@ _COMPRESSIONS: frozenset[str] = frozenset({
 # Formats of the clerk that are read as plain text, in UTF-8 unless an
 # "encoding" is given.
 _TEXT_FORMATS: frozenset[str] = frozenset({'text'})
+# Formats of the clerk that execute arbitrary code on load (pickle/joblib).
+_UNSAFE_FORMATS: frozenset[str] = frozenset({'joblib', 'pickle'})
 # Settings in the "general" section that are the default parameters of a
 # loader built from a project's settings.
-_GENERAL: tuple[str, ...] = ('label', 'task', 'groups')
+_GENERAL: tuple[str, ...] = (
+    'label', 'task', 'groups', 'order', 'assumption_violations')
 
 
 @dataclasses.dataclass
@@ -157,6 +160,10 @@ class Loader(base.Operation, abc.ABC):
         # unless "task" is set, it is inferred from the label.
         task = kwargs.pop('task', None)
         groups = kwargs.pop('groups', None) or item.groups or None
+        order = kwargs.pop('order', None) or item.order
+        assumption_violations = (
+            kwargs.pop('assumption_violations', None)
+            or item.assumption_violations)
         data = self.load(source, **kwargs)
         # A saved dataset keeps its own history, after that of `item`.
         saved = list(data.history) if isinstance(data, base.Dataset) else []
@@ -168,8 +175,10 @@ class Loader(base.Operation, abc.ABC):
             groups = groups,
             use_gpu = item.use_gpu,
             visualize_explorers = item.visualize_explorers,
-            visualize_critics = item.visualize_critics)
-        loaded.history = [*item.history, *saved]
+            visualize_critics = item.visualize_critics,
+            order = order,
+            assumption_violations = assumption_violations)
+        loaded.history = [*list(item.history), *saved]
         rows, columns = loaded.data.shape
         loaded.record(
             self.name, source = str(source), rows = rows, columns = columns)
@@ -181,6 +190,7 @@ class Loader(base.Operation, abc.ABC):
         *,
         file_format: str | None = None,
         member: str | None = None,
+        allow_unsafe: bool = True,
         **kwargs: Any) -> Any:
         """Loads the file at `path` with the clerk.
 
@@ -201,10 +211,15 @@ class Loader(base.Operation, abc.ABC):
             member: the file to load from a zip archive, which is extracted
                 to a folder named for the archive. Defaults to `None`, which
                 loads `path` itself.
+            allow_unsafe: whether to allow loading pickle/joblib files that
+                can execute arbitrary code. Defaults to `True` for local
+                files (such as checkpoints saved by `save_data`); `Download`
+                defaults this to `False`.
             **kwargs: parameters for the reader.
 
         Raises:
-            ValueError: if the format of the file is not known.
+            ValueError: if the format of the file is not known, or if an
+                unsafe format is blocked by `allow_unsafe = False`.
 
         Returns:
             The loaded data.
@@ -222,16 +237,23 @@ class Loader(base.Operation, abc.ABC):
                 f'{sorted(map(str, formats))}'
             )
             raise ValueError(message)
+        if not allow_unsafe and name in _UNSAFE_FORMATS:
+            message = (
+                f'refusing to deserialize {name!r} file {found.name!r} '
+                f'without allow_unsafe = True'
+            )
+            raise ValueError(message)
         kind = formats[name]
         parameters = utilities.accepted_parameters(
             _reader_of(kind), {**_settings_for(kind), **kwargs})
         if name in _TEXT_FORMATS:
             # The format reads with `open`, whose default encoding depends on
             # the computer, and takes no parameters from the clerk.
-            parameters.setdefault('encoding', kwargs.get(
-                'encoding', options._FILE_SETTINGS['file_encoding']))
-            if 'errors' in kwargs:
-                parameters.setdefault('errors', kwargs['errors'])
+            encoding = kwargs.get('encoding') or (
+                options._FILE_SETTINGS['file_encoding'])
+            parameters = {'encoding': encoding}
+            if 'errors' in kwargs and kwargs['errors'] is not None:
+                parameters['errors'] = kwargs['errors']
         return clerk.load(file_path = found, file_format = kind, **parameters)
 
     """ Private Methods """

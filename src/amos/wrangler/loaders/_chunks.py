@@ -50,7 +50,7 @@ import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.compute as pc  # type: ignore[import-untyped]
 from pyarrow import csv as arrow_csv
 
-from ...core import options
+from ...core import options, utilities
 from . import _web
 from ._base import Loader, _find
 
@@ -139,6 +139,9 @@ class LoadChunks(Loader):
                 text.
 
         """
+        if limit is not None and limit < 0:
+            message = f'limit must be non-negative, not {limit!r}'
+            raise ValueError(message)
         text = str(source).strip()
         clerk = self._get_clerk()
         folder = pathlib.Path(clerk.input_folder)
@@ -147,9 +150,11 @@ class LoadChunks(Loader):
             if stream:
                 target = text
             else:
+                destination = utilities.safe_path(
+                    folder, file_name or _web._name_of(text))
                 target = _web.download_file(
                     text,
-                    folder / (file_name or _web._name_of(text)),
+                    destination,
                     refresh = refresh,
                     timeout = timeout,
                     session = session,
@@ -168,7 +173,11 @@ class LoadChunks(Loader):
                 frames.append(frame)
                 count += len(frame)
         if not frames:
-            return pd.DataFrame(columns = list(kwargs.get('columns') or []))
+            requested = kwargs.get('columns')
+            empty_cols = (
+                [requested] if isinstance(requested, str)
+                else list(requested or []))
+            return pd.DataFrame(columns = empty_cols)
         return pd.concat(frames, ignore_index = True)
 
 
@@ -493,21 +502,21 @@ def _open(
         suffix = pathlib.PurePosixPath(
             urllib.parse.urlparse(text).path).suffix.lower()
         seconds = options._DOWNLOAD_TIMEOUT if timeout is None else timeout
-        response = _web.open_session(session).get(
-            text, stream = True, timeout = seconds)
-        try:
-            response.raise_for_status()
-            raw = response.raw
-            # A server may compress what it sends (apart from the file's
-            # own compression), which `requests` undoes only if asked.
-            if hasattr(raw, 'decode_content'):
-                raw.decode_content = True
-            opener = _DECOMPRESSORS.get(suffix)
-            with contextlib.closing(
-                opener(raw) if opener else raw) as opened:
-                yield cast('IO[bytes]', opened)
-        finally:
-            _web._close(response)
+        with _web._managed_session(session) as active:
+            response = active.get(text, stream = True, timeout = seconds)
+            try:
+                response.raise_for_status()
+                raw = response.raw
+                # A server may compress what it sends (apart from the file's
+                # own compression), which `requests` undoes only if asked.
+                if hasattr(raw, 'decode_content'):
+                    raw.decode_content = True
+                opener = _DECOMPRESSORS.get(suffix)
+                with contextlib.closing(
+                    opener(raw) if opener else raw) as opened:
+                    yield cast('IO[bytes]', opened)
+            finally:
+                _web._close(response)
         return
     path = pathlib.Path(text).expanduser()
     suffix = path.suffix.lower()
@@ -558,7 +567,7 @@ def _where(
 
     """
     if isinstance(where, str):
-        return frame.query(where)
+        return frame.query(where, local_dict = {}, global_dict = {})
     # A missing value (such as a comparison with missing text) keeps no row.
     found = pd.Series(where(frame)).fillna(value = False)
     return frame.loc[np.asarray(found, dtype = bool)]

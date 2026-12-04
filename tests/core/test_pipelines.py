@@ -142,7 +142,8 @@ def test_panel_pipelines_use_the_groups_as_fixed_effects() -> None:
     expanded = _expanded(settings)
     assert expanded['fixest_parameters'] == {
         'fixed_effects': ['judge', 'year'], 'cluster': 'judge'}
-    assert expanded['auto_encode_parameters'] == {'drop': 'first'}
+    assert expanded['auto_encode_parameters'] == {
+        'drop': 'first', 'choices': ['one_hot', 'count', 'date_parts']}
     with pytest.raises(ValueError, match = 'set "groups"'):
         _expanded({'general': {'pipeline': 'panel_regression'}})
 
@@ -243,7 +244,7 @@ def test_model_pipelines_weigh_or_resample_rare_classes() -> None:
     for name in ('logit_sm_classification', 'probit_classification'):
         assert 'sample' not in pipelines.PIPELINES[name].analyst['steps']
         assert pipelines.PIPELINES[name].parameters['auto_encode'] == {
-            'drop': 'first'}
+            'drop': 'first', 'choices': ['one_hot', 'count', 'date_parts']}
 
 
 def test_model_pipelines_score_their_searches_for_the_task() -> None:

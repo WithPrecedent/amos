@@ -393,8 +393,14 @@ class ShapGroupDifference(Plot):
             group = item.groups[0]
         groups = item.data.loc[_explained_rows(item, explanation), group]
         if value is None:
-            value = sorted(groups.dropna().unique(), key = str)[0]
-        mask = (groups == value).to_numpy()
+            distinct = sorted(groups.dropna().unique(), key = str)
+            if not distinct:
+                message = (
+                    f'{group!r} has no non-missing values in the explained rows'
+                )
+                raise ValueError(message)
+            value = distinct[0]
+        mask = (groups == value).fillna(value = False).to_numpy(dtype = bool)
         if mask.all() or not mask.any():
             message = (
                 f'the explained rows must be both in and out of the group '
@@ -515,9 +521,23 @@ class ShapPartialDependence(Plot):
             **kwargs: not used.
 
         """
-        explanation = _explanation(item, category, rows, background)
-        feature = _feature(explanation, feature)
-        explained = _explained_rows(item, explanation)
+        if feature is None:
+            explanation = _explanation(item, category, rows, background)
+            feature = _feature(explanation, feature)
+            explained = _explained_rows(item, explanation)
+        else:
+            if feature not in item.features:
+                message = f'{feature!r} is not one of the features'
+                raise KeyError(message)
+            cached = item.fitted.get('shap_importance')
+            cached_model = item.fitted.get('_shap_importance_model')
+            if (
+                cached is not None
+                and (cached_model is None or cached_model == id(item.model))):
+                explained = _explained_rows(item, cached)
+            else:
+                x_all = item.x_test if item.is_split else item.x
+                explained = x_all.index[:rows]
         x = item.data.loc[explained, item.features]
         others = evaluators._other_columns(_model(item), item)
         given = item.data.loc[explained, others] if others else None
@@ -793,11 +813,19 @@ def _explanation(
 
     """
     explanation = item.fitted.get('shap_importance')
-    if explanation is None:
+    cached_model = item.fitted.get('_shap_importance_model')
+    if (
+        explanation is None
+        or (cached_model is not None and cached_model != id(item.model))):
         evaluators.ShapImportance().evaluate(
             item, rows = rows, background = background)
         explanation = item.fitted['shap_importance']
     if len(explanation.shape) == 2:  # noqa: PLR2004
+        if category is not None and item.task == 'classify':
+            classes = _classes(item)
+            if category not in classes:
+                message = f'{category!r} is not one of the classes {classes}'
+                raise ValueError(message)
         return explanation
     classes = _classes(item)
     if category is None:

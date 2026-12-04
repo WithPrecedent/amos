@@ -1,9 +1,10 @@
 """Techniques that turn categories, text, and dates into numbers.
 
 These are preprocessing techniques of the "analyst" stage. Each one wraps an
-encoder from scikit-learn, category_encoders, or skrub, which is fitted to
-the training rows only (and is given the label, which target encoders need)
-and then encodes every row, so nothing is learned from the test rows. By
+encoder from scikit-learn, category_encoders, logit-encode, or skrub, which
+is fitted to the training rows only (and is given the label, which target
+encoders need) and then encodes every row, so nothing is learned from the
+test rows. By
 default, an encoder changes the categorical and text features (dates, for
 `date_parts`). Pass `columns` as a parameter to choose others.
 
@@ -19,6 +20,8 @@ Contents:
     Helmert: compares each category to the mean of the categories before it.
     JamesStein: target encoding shrunk toward the overall mean (James-Stein).
     LeaveOneOut: target encoding that leaves out each row's own label.
+    LogitEncode: replaces each category with a value from a logit model of
+        the label (class labels).
     MEstimate: target encoding shrunk toward the overall mean by m rows.
     PolynomialCoding: contrasts categories as an ordered (polynomial) sequence.
     SumCoding: compares each category to the mean of all categories (effect
@@ -53,6 +56,7 @@ __all__: list[str] = [
     'Helmert',
     'JamesStein',
     'LeaveOneOut',
+    'LogitEncode',
     'MEstimate',
     'MinHash',
     'OneHot',
@@ -80,6 +84,7 @@ from ._category_encoders import (
     Target,
     WeightOfEvidence,
 )
+from ._logit_encode import LogitEncode
 from ._sklearn import OneHot, Ordinal
 from ._skrub import DateParts, Gap, MinHash, Tfidf
 

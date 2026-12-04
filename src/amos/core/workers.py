@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import importlib
+import math
 import weakref
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
@@ -137,8 +138,24 @@ class Experiment(chrisjen.Contest):
         self.excluded = {}
         self.violations = {}
         self._inherited = len(getattr(item, 'history', ()))
+        self.results = {}
+        self.scores = {}
+        winner: str | None = None
+        best: Any = None
         with base.skipping_incompatible_techniques():
-            best = super().apply(item, **kwargs)
+            for label, result in self.each_path(item, **kwargs):
+                score = self.compare([result])[0]
+                self.scores[label] = score
+                self._observe(label, result)
+                if _is_better_score(score, winner, self.scores):
+                    if self.conserve_memory:
+                        self.results.clear()
+                    winner, best = label, result
+                    self.results[label] = result
+                elif not self.conserve_memory:
+                    self.results[label] = result
+                del result
+        self.winner = winner
         if best is None and self.excluded:
             reasons = '; '.join(
                 f'{label}: {reason}' for label, reason in self.excluded.items())
@@ -195,7 +212,7 @@ class Experiment(chrisjen.Contest):
         state = dataclasses.replace(
             base.workflow_state(), in_experiment = True)
         results: Iterable[Any]
-        if self.n_jobs == 1:
+        if self.n_jobs in (None, 1):
             results = (
                 _apply_path(path, item, state, kwargs) for path in paths)
         else:
@@ -228,11 +245,20 @@ class Experiment(chrisjen.Contest):
         for label, score in self.scores.items():
             outcome = self.outcomes.get(label)
             values = {} if outcome is None else dict(outcome.metrics)
-            rows[label] = {'score': score, **values}
-        table = pd.DataFrame.from_dict(rows, orient = 'index')
-        table.index.name = 'path'
-        table = table.sort_values('score', ascending = False, kind = 'stable')
-        table.insert(0, 'rank', range(1, len(table) + 1))
+            rows[label] = {**values, 'score': score}
+        if rows:
+            table = pd.DataFrame.from_dict(rows, orient = 'index')
+            # Keep 'score' first before metrics.
+            cols = ['score', *[c for c in table.columns if c != 'score']]
+            table = table[cols]
+            table.index.name = 'path'
+            table = table.sort_values(
+                'score', ascending = False, kind = 'stable',
+                na_position = 'last')
+            table.insert(0, 'rank', range(1, len(table) + 1))
+        else:
+            table = pd.DataFrame(columns = ['rank', 'score'])
+            table.index.name = 'path'
         if self.excluded:
             left_out = pd.DataFrame(
                 {'score': np.nan}, index = pd.Index(list(self.excluded)))
@@ -360,6 +386,23 @@ def _apply_path(
     return result
 
 
+def _is_better_score(
+    score: Any,
+    winner: str | None,
+    scores: Mapping[str, Any]) -> bool:
+    """Returns whether `score` beats the current winner, ranking NaNs last."""
+    if winner is None:
+        return True
+    best = scores[winner]
+    score_nan = isinstance(score, float | np.floating) and math.isnan(score)
+    best_nan = isinstance(best, float | np.floating) and math.isnan(best)
+    if score_nan:
+        return False
+    if best_nan:
+        return True
+    return bool(score > best)
+
+
 def _outcome(item: base.Dataset) -> base.Dataset:
     """Returns the outcome of a branch: its label, predictions, and metrics.
 
@@ -375,7 +418,9 @@ def _outcome(item: base.Dataset) -> base.Dataset:
             predictions, probabilities, and metrics of `item`.
 
     """
-    columns = ([] if item.label is None else [item.label]) + item.groups
+    columns = (
+        ([item.label] if item.has_label and item.label is not None else [])
+        + item.groups)
     return base.Dataset(
         data = item.data[columns].copy(),
         label = item.label,

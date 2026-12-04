@@ -28,9 +28,10 @@ def test_the_workspace_holds_the_code_folder(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.usefixtures('no_variable')
 def test_without_a_code_folder_the_workspace_is_the_start(
-    tmp_path: pathlib.Path) -> None:
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch) -> None:
     assert clerks.workspace(tmp_path) == tmp_path.resolve()
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     assert clerks.workspace() == tmp_path.resolve()
 
 

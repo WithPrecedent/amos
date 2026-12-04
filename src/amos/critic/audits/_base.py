@@ -113,7 +113,7 @@ def _model_technique(item: base.Dataset) -> type[Any] | None:
             technique is not known (or not in the library).
 
     """
-    name = item.model_name
+    name = item.model_kind or item.model_name
     if name is None:
         return None
     try:

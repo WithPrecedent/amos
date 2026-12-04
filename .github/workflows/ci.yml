@@ -12,6 +12,10 @@ name: continuous integration
 # Allows this Action to be called by a push or pull request
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 # Jobs can only read the repository unless they say otherwise: the jobs that
 # deploy the documentation and create releases can also write to it.
 permissions:
@@ -73,9 +77,6 @@ jobs:
         find .venv -path '*/.dylibs/libomp.dylib' -print \
           -exec ln -sf "$omp" {} \;
 
-    - name: run pre-commit
-      run: uv run pre-commit run -a --show-diff-on-failure
-
     - name: run tests
       run: uv run pytest -n auto tests --cov --cov-report=xml
 
@@ -100,6 +101,9 @@ jobs:
     - name: install dependencies
       run: uv sync
 
+    - name: run pre-commit
+      run: uv run pre-commit run -a --show-diff-on-failure
+
     - name: run ruff
       run: uv run ruff check --no-fix --output-format=github
 
@@ -107,6 +111,7 @@ jobs:
       run: uv run mypy
 
   document_and_deploy:
+    needs: [build_and_test, lint_and_format]
     runs-on: ubuntu-latest
     # `mkdocs gh-deploy` pushes the documentation to the "gh-pages" branch.
     permissions:
@@ -123,11 +128,12 @@ jobs:
       run: uv sync
 
     - name: build documentation with mkdocs
-      run: uv run mkdocs build
+      if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      run: uv run mkdocs build --strict
 
     - name: deploy documentation to github pages
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-      run: uv run mkdocs gh-deploy --force --clean --verbose
+      run: uv run mkdocs gh-deploy --strict --force --clean --verbose
 
   # Only releases if a line of the commit message is a semantic version (e.g.
   # "v0.1.2"), so the version can be followed by other lines, such as a

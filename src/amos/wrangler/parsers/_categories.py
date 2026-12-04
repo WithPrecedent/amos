@@ -9,6 +9,7 @@ Contents:
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -180,6 +181,8 @@ class ParseCategory(PatternParser):
         if default is None or kwargs.get('pattern') is None:
             return data
         name = _cell_names(kwargs.get('name'))[0]
+        if name not in data.columns:
+            return data
         values = data[name].to_numpy(dtype = object).copy()
         values[pd.isna(values)] = default
         data[name] = _settle(values, data.index)
@@ -203,9 +206,14 @@ def _convert(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     text = value.strip()
+    if '_' in text:
+        return text
     for kind in (int, float):
         try:
-            return kind(text)
+            converted = kind(text)
         except ValueError:
             continue
+        if isinstance(converted, float) and not math.isfinite(converted):
+            return text
+        return converted
     return text

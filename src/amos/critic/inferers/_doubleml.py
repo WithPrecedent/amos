@@ -25,6 +25,7 @@ from __future__ import annotations
 import abc
 import dataclasses
 import importlib
+from collections.abc import Mapping
 from typing import Any, ClassVar
 
 import numpy as np
@@ -159,6 +160,7 @@ class Doubleml(Inferer, abc.ABC):
         return Inference(
             table = self._table(setup, estimator),
             fitted = estimator,
+            tables = self._extra_tables(setup, estimator),
             details = {
                 'treatment': treatment,
                 'outcome_model': outcome_model,
@@ -206,6 +208,22 @@ class Doubleml(Inferer, abc.ABC):
             The estimator, ready to fit.
 
         """
+
+    def _extra_tables(
+        self,
+        setup: _Setup,  # noqa: ARG002
+        estimator: Any) -> dict[str, pd.DataFrame]:  # noqa: ARG002
+        """Returns any extra tables of the fitted estimator.
+
+        Args:
+            setup: the data and settings of the inferer.
+            estimator: the fitted DoubleML estimator.
+
+        Returns:
+            Extra tables by suffix (empty by default).
+
+        """
+        return {}
 
     def _table(
         self,
@@ -279,11 +297,18 @@ class DifferenceInDifferences(Doubleml):
         frame = setup.frame.copy()
         periods = sorted(frame[setup.options['time']].dropna().unique())
         first = frame[setup.treatment]
-        if len(periods) == 2 and first.dropna().isin([0, 1]).all():  # noqa: PLR2004
+        observed = set(first.dropna().unique())
+        if (
+            len(periods) == 2  # noqa: PLR2004
+            and observed <= {0, 1}
+            and (0 in observed or 1 not in set(periods))):
             first = first.where(first != 1, periods[1]).where(first != 0)
         frame[setup.treatment] = first.fillna(np.inf)
         unit = setup.options.get('unit')
         if unit:
+            if setup.item.data[unit].isna().any():
+                message = f'{self.name!r} needs {unit!r} to have no missing values'
+                raise ValueError(message)
             frame[unit] = pd.factorize(setup.item.data[unit])[0]
         else:
             frame[_ROW] = np.arange(len(frame))
@@ -338,8 +363,28 @@ class DifferenceInDifferences(Doubleml):
             score = score,
             panel = bool(setup.options.get('unit')))
 
+    def _extra_tables(
+        self,
+        setup: _Setup,  # noqa: ARG002
+        estimator: Any) -> dict[str, pd.DataFrame]:
+        """Returns the event-study effect by period since treatment.
+
+        Args:
+            setup: the data and settings of the inferer.
+            estimator: the fitted DoubleML estimator.
+
+        Returns:
+            The "periods" table of effects by period since treatment.
+
+        """
+        periods = _from_summary(
+            estimator.aggregate('eventstudy').aggregated_summary)
+        periods.index = pd.Index(
+            [float(p) for p in periods.index], name = 'periods_since')
+        return {'periods': periods}
+
     def _table(self, setup: _Setup, estimator: Any) -> pd.DataFrame:
-        """Returns the average effect, and stores the effect by period.
+        """Returns the average effect over the groups and periods.
 
         Args:
             setup: the data and settings of the inferer.
@@ -349,11 +394,6 @@ class DifferenceInDifferences(Doubleml):
             The average effect on the treated, over the groups and periods.
 
         """
-        periods = _from_summary(
-            estimator.aggregate('eventstudy').aggregated_summary)
-        periods.index = pd.Index(
-            [float(p) for p in periods.index], name = 'periods_since')
-        setup.item.tables[f'{self.name}_periods'] = periods
         table = _from_summary(estimator.aggregate('group').overall_summary)
         table.index = pd.Index([setup.treatment])
         return table
@@ -560,6 +600,9 @@ class PartiallyLinearPanel(Doubleml):
         """
         frame = setup.frame.copy()
         unit = setup.options['unit']
+        if setup.item.data[unit].isna().any():
+            message = f'{self.name!r} needs {unit!r} to have no missing values'
+            raise ValueError(message)
         frame[unit] = pd.factorize(setup.item.data[unit])[0]
         return frame
 
@@ -677,7 +720,11 @@ class PotentialOutcomes(Doubleml):
         """
         frame = setup.frame.copy()
         values = setup.item.data[setup.treatment]
-        frame[setup.treatment] = [_code(values, value) for value in values]
+        if pd.api.types.is_numeric_dtype(values.dtype):
+            frame[setup.treatment] = values.astype(float)
+        else:
+            mapping = _level_mapping(values)
+            frame[setup.treatment] = values.map(mapping).astype(float)
         return frame
 
     def _estimator(self, setup: _Setup, data: Any) -> Any:
@@ -692,13 +739,14 @@ class PotentialOutcomes(Doubleml):
 
         """
         values = setup.item.data[setup.treatment]
+        mapping = _level_mapping(values)
         levels = _listed(setup.options.get('levels')) or _levels(values)
         tool = utilities.import_tool(self.contents)
         return tool(
             data,
             setup.learners.of_outcome(_task(setup.frame[setup.label])),
             setup.learners.of_treatment('classify'),
-            treatment_levels = [_code(values, v) for v in levels],
+            treatment_levels = [_code(values, v, mapping) for v in levels],
             n_folds = setup.n_folds)
 
     def _table(self, setup: _Setup, estimator: Any) -> pd.DataFrame:
@@ -715,15 +763,17 @@ class PotentialOutcomes(Doubleml):
 
         """
         values = setup.item.data[setup.treatment]
+        mapping = _level_mapping(values)
         levels = _listed(setup.options.get('levels')) or _levels(values)
         reference = setup.options.get('reference')
         reference = levels[0] if reference is None else reference
-        contrast = estimator.causal_contrast(
-            reference_levels = _code(values, reference))
+        ref_code = _code(values, reference, mapping)
+        contrast = estimator.causal_contrast(reference_levels = ref_code)
         table = _from_summary(contrast.summary)
         table.index = pd.Index(
             [f'{level} vs {reference}' for level in levels
-             if level != reference], name = setup.treatment)
+             if _code(values, level, mapping) != ref_code],
+            name = setup.treatment)
         return table
 
 
@@ -960,12 +1010,31 @@ class SampleSelection(Doubleml):
 """ Private Functions """
 
 
-def _code(values: pd.Series, value: Any) -> float:
+def _level_mapping(values: pd.Series) -> dict[Any, float]:
+    """Returns the numeric code of each distinct level of `values`.
+
+    Args:
+        values: the treatment.
+
+    Returns:
+        A mapping from each distinct level to its numeric code.
+
+    """
+    if pd.api.types.is_numeric_dtype(values.dtype):
+        return {level: float(level) for level in _levels(values)}
+    return {level: float(i) for i, level in enumerate(_levels(values))}
+
+
+def _code(
+    values: pd.Series,
+    value: Any,
+    mapping: Mapping[Any, float] | None = None) -> float:
     """Returns the number that stands for a level of a treatment.
 
     Args:
         values: the treatment.
         value: one of its levels.
+        mapping: precomputed mapping from `_level_mapping`, or `None`.
 
     Raises:
         ValueError: if `value` is not one of the levels.
@@ -975,13 +1044,21 @@ def _code(values: pd.Series, value: Any) -> float:
             position among the levels in sorted order.
 
     """
+    available = _level_mapping(values) if mapping is None else mapping
     if pd.api.types.is_numeric_dtype(values.dtype):
-        return float(value)
-    levels = _levels(values)
-    if value not in levels:
-        message = f'{value!r} is not one of the levels {levels}'
+        try:
+            coded = float(value)
+        except (TypeError, ValueError) as error:
+            message = f'{value!r} is not one of the levels {list(available)}'
+            raise ValueError(message) from error
+        if coded not in set(available.values()):
+            message = f'{value!r} is not one of the levels {list(available)}'
+            raise ValueError(message)
+        return coded
+    if value not in available:
+        message = f'{value!r} is not one of the levels {list(available)}'
         raise ValueError(message)
-    return float(levels.index(value))
+    return available[value]
 
 
 def _folds(

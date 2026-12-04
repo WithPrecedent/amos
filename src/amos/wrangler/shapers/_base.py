@@ -97,11 +97,14 @@ class Shaper(base.Operation, abc.ABC):
             raise ValueError(message)
         label = label or item.label
         named = item.groups if groups is None else camina.listify(groups)
+        had_label = label is not None and label in item.data.columns
+        before_dtype = item.data[label].dtype if had_label else None
         before = item.data.shape
         shaped = self.shape(item.data.copy(), **kwargs)
-        lost = [
-            c for c in [label, *named]
-            if c is not None and c not in shaped.columns]
+        required = [
+            *named,
+            *([label] if label is not None and (had_label or label != item.label) else [])]
+        lost = [c for c in required if c not in shaped.columns]
         if lost:
             message = (
                 f'the reshaped data has no columns {lost}, which are the '
@@ -111,11 +114,15 @@ class Shaper(base.Operation, abc.ABC):
             raise KeyError(message)
         named = base._validate_groups(named, shaped, label)
         relabeled = label != item.label
+        dtype_changed = (
+            had_label
+            and label in shaped.columns
+            and shaped[label].dtype != before_dtype)
         item.label, item.groups = label, named
         item.replace(shaped)
         if task is not None:
             item.task = task
-        elif relabeled:
+        elif (relabeled or dtype_changed) and item.has_label:
             item.task = item.infer_task()
         item.record(
             self.name,

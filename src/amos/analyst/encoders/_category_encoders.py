@@ -21,6 +21,7 @@ Contents:
 from __future__ import annotations
 
 import dataclasses
+from typing import ClassVar
 
 from ...core import base
 from ._base import Encoder
@@ -80,6 +81,8 @@ class CatBoost(Encoder):
     """
 
     contents: str = 'category_encoders.CatBoostEncoder'
+    uses_target_on_train: ClassVar[bool] = True
+    multiclass_ovr: ClassVar[bool] = True
 
 
 @dataclasses.dataclass
@@ -134,6 +137,7 @@ class JamesStein(Encoder):
     """
 
     contents: str = 'category_encoders.JamesSteinEncoder'
+    multiclass_ovr: ClassVar[bool] = True
 
 
 @dataclasses.dataclass
@@ -147,6 +151,8 @@ class LeaveOneOut(Encoder):
     """
 
     contents: str = 'category_encoders.LeaveOneOutEncoder'
+    uses_target_on_train: ClassVar[bool] = True
+    multiclass_ovr: ClassVar[bool] = True
 
 
 @dataclasses.dataclass
@@ -160,6 +166,7 @@ class MEstimate(Encoder):
     """
 
     contents: str = 'category_encoders.MEstimateEncoder'
+    multiclass_ovr: ClassVar[bool] = True
 
 
 @dataclasses.dataclass
@@ -199,6 +206,7 @@ class Target(Encoder):
     """
 
     contents: str = 'category_encoders.TargetEncoder'
+    multiclass_ovr: ClassVar[bool] = True
 
 
 @dataclasses.dataclass

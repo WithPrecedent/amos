@@ -14,6 +14,7 @@ import enum
 import importlib
 import math
 import re
+import threading
 from collections.abc import Callable, Generator, Sequence
 from typing import Any, ClassVar
 
@@ -40,6 +41,9 @@ _FONT_SIZES: tuple[str, ...] = (
     'font.size', 'axes.labelsize', 'axes.titlesize', 'figure.labelsize',
     'figure.titlesize', 'legend.fontsize', 'legend.title_fontsize',
     'xtick.labelsize', 'ytick.labelsize')
+
+# Serializes global matplotlib rcParams, pyplot, and style mutations.
+_PLOT_LOCK: threading.RLock = threading.RLock()
 
 
 class _FromOptions(enum.Enum):
@@ -249,7 +253,7 @@ class Plot(base.Operation, abc.ABC):
         if isinstance(colors, _FromOptions):
             colors = options._PLOT_COLORS
         figures = utilities.import_tool('matplotlib.figure')
-        with contextlib.ExitStack() as stack:
+        with _PLOT_LOCK, contextlib.ExitStack() as stack:
             matplotlib = stack.enter_context(
                 _styled(style, colors, latex = latex))
             # How much smaller (or larger) figures are in the style than in
@@ -433,8 +437,12 @@ def _importances(
             `feature_importance`.
 
     """
-    names = [source] if source else list(_IMPORTANCE_LABELS)
-    found = next((n for n in names if n in item.tables), None)
+    if source is not None:
+        if source not in item.tables:
+            message = f'there is no table named {source!r} to draw'
+            raise KeyError(message)
+        return source, item.tables[source]
+    found = next((n for n in _IMPORTANCE_LABELS if n in item.tables), None)
     if found is None:
         return 'feature_importance', evaluators.FeatureImportance().evaluate(
             item)
@@ -461,31 +469,32 @@ def _lent(figure: Any) -> Generator[Any, None, None]:
         Any: the `matplotlib.pyplot` module.
 
     """
-    matplotlib = importlib.import_module('matplotlib')
-    pyplot = importlib.import_module('matplotlib.pyplot')
-    # pyplot keeps its figures in `Gcf`. Newer versions of matplotlib can
-    # adopt a figure with `pyplot.figure(figure)`, but that would also give
-    # it a window if the backend has them.
-    figures = importlib.import_module('matplotlib._pylab_helpers').Gcf
-    agg = importlib.import_module('matplotlib.backends.backend_agg')
-    bases = importlib.import_module('matplotlib.backend_bases')
-    before = set(pyplot.get_fignums())
-    interactive = matplotlib.is_interactive()
-    show = pyplot.show
-    manager = agg.FigureCanvasAgg.new_manager(
-        figure, max(before, default = 0) + 1)
-    figures.set_active(manager)
-    setattr(pyplot, 'show', _do_nothing)  # noqa: B010
-    try:
-        yield pyplot
-    finally:
-        setattr(pyplot, 'show', show)  # noqa: B010
-        for number in set(pyplot.get_fignums()) - before:
-            made = figures.get_fig_manager(number).canvas.figure
-            pyplot.close(number)
-            # Without pyplot's canvas, the figure cannot open a window.
-            bases.FigureCanvasBase(made)
-        matplotlib.interactive(interactive)
+    with _PLOT_LOCK:
+        matplotlib = importlib.import_module('matplotlib')
+        pyplot = importlib.import_module('matplotlib.pyplot')
+        # pyplot keeps its figures in `Gcf`. Newer versions of matplotlib can
+        # adopt a figure with `pyplot.figure(figure)`, but that would also give
+        # it a window if the backend has them.
+        figures = importlib.import_module('matplotlib._pylab_helpers').Gcf
+        agg = importlib.import_module('matplotlib.backends.backend_agg')
+        bases = importlib.import_module('matplotlib.backend_bases')
+        before = set(pyplot.get_fignums())
+        interactive = matplotlib.is_interactive()
+        show = pyplot.show
+        manager = agg.FigureCanvasAgg.new_manager(
+            figure, max(before, default = 0) + 1)
+        figures.set_active(manager)
+        setattr(pyplot, 'show', _do_nothing)  # noqa: B010
+        try:
+            yield pyplot
+        finally:
+            setattr(pyplot, 'show', show)  # noqa: B010
+            for number in set(pyplot.get_fignums()) - before:
+                made = figures.get_fig_manager(number).canvas.figure
+                pyplot.close(number)
+                # Without pyplot's canvas, the figure cannot open a window.
+                bases.FigureCanvasBase(made)
+            matplotlib.interactive(interactive)
 
 
 def _linear_axes(figure: Any, name: str) -> list[Any]:
@@ -771,7 +780,7 @@ def _top_features(
             ranked = []
         ranked += [n for n in names if n not in ranked]
         features = ranked[:max(counts)]
-    chosen = list(features)
+    chosen = [features] if isinstance(features, str) else list(features)
     unknown = [f for f in chosen if f not in names]
     if unknown:
         message = f'{use} cannot draw {unknown}: they are not features'

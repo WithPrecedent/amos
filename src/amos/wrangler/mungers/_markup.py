@@ -222,7 +222,7 @@ class HtmlToText(Munger):
             text = _text(data, column, self.name)
             present = text.notna().to_numpy()
             values = text[present].tolist()
-            if workers == 1 or len(values) <= 1:
+            if workers in (None, 0, 1) or len(values) <= 1:
                 converted = [convert(value) for value in values]
             else:
                 joblib = importlib.import_module('joblib')

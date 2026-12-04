@@ -323,10 +323,12 @@ def _critic(validator: str) -> dict[str, Any]:
 
 
 # Parameters for the encoders of the pipelines for inference: a categorical
-# feature is encoded against its first level, which keeps its dummy
-# variables from adding up to the intercept.
+# feature is encoded against its first level (avoiding collinearity with the
+# intercept) and restricted to non-target encoders so standard errors and
+# p-values stay valid.
 _REFERENCE_LEVEL: dict[str, dict[str, Any]] = {
-    'auto_encode': {'drop': 'first'}}
+    'auto_encode': {
+        'drop': 'first', 'choices': ['one_hot', 'count', 'date_parts']}}
 # Trees in a random forest. More than scikit-learn's 100 keeps the forest's
 # predictions and importances from depending on the seed.
 _FOREST: dict[str, Any] = {'n_estimators': 300}
@@ -711,6 +713,9 @@ _MODEL_PIPELINES: tuple[Pipeline, ...] = (
             'Estimates the hazard ratios of the features for the time until '
             'an event with a Cox model, with Kaplan-Meier survival curves. '
             'Set "event" in the "cox_parameters" section.')},
+        parameters = {
+            'k_fold': {'metrics': ['concordance']},
+            'scorecard': {'metrics': ['concordance']}},
         plots = ('survival_curves',),
         required = {'cox': ['event']},
         shared_with = {'cox': ['survival_curves']}),
@@ -1218,15 +1223,50 @@ def expand(idea: MutableMapping[str, Any], name: str | None = None) -> None:
         idea[stage] = {
             **copy.deepcopy(dict(pipeline.stages[stage])),
             **idea.get(stage, {})}
-    pipelines = list({p.name: p for p in used.values()}.values())
-    for pipeline in pipelines:
+    # Snapshot user-specified parameter sections so pipeline defaults never
+    # overwrite them, while stage-specific pipeline overrides take precedence
+    # over the general pipeline's defaults for techniques in that stage.
+    user_parameters = {
+        key: dict(value) for key, value in idea.items()
+        if key.endswith('_parameters') and isinstance(value, Mapping)}
+    if chosen is not None:
+        for technique, values in chosen.parameters_for(
+                general.get('groups')).items():
+            key = f'{technique}_parameters'
+            idea[key] = {**values, **user_parameters.get(key, {})}
+        _share_required(idea, chosen)
+    for stage, pipeline in used.items():
+        if pipeline is chosen:
+            continue
+        stage_names = _stage_techniques(pipeline.stages[stage])
         for technique, values in pipeline.parameters_for(
                 general.get('groups')).items():
             key = f'{technique}_parameters'
-            idea[key] = {**values, **idea.get(key, {})}
-        _share_required(idea, pipeline)
+            if technique in stage_names:
+                idea[key] = {
+                    **idea.get(key, {}), **values,
+                    **user_parameters.get(key, {})}
+            else:
+                idea[key] = {**values, **idea.get(key, {})}
+        if stage == 'analyst':
+            _share_required(idea, pipeline)
+    pipelines = list({p.name: p for p in used.values()}.values())
     general['task'] = _task_of(pipelines, general.get('task'))
     idea['general'] = general
+
+
+def _stage_techniques(section: Mapping[str, Any]) -> set[str]:
+    """Returns the technique/step parameter prefixes used in a stage section."""
+    names: set[str] = set()
+    for key, value in section.items():
+        if key == 'techniques' or key.endswith('_techniques'):
+            step = key.removesuffix('_techniques')
+            for item in (value if isinstance(value, list | tuple) else [value]):
+                text = str(item)
+                names.add(text)
+                if text == 'auto' and step != 'techniques':
+                    names.add(f'auto_{step}')
+    return names
 
 
 """ Private Functions """

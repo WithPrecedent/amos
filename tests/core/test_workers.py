@@ -27,7 +27,10 @@ def test_experiment_keeps_the_best_path_and_compares_them(
     assert table.index.name == 'path'
     assert table.loc['logit', 'accuracy'] == pytest.approx(
         experiment.scores['logit'])
-    assert result.history[-1] == {
+    assert {
+        k: result.history[-1][k]
+        for k in ('technique', 'winner', 'criterion', 'paths')
+    } == {
         'technique': 'analyst',
         'winner': 'logit',
         'criterion': 'accuracy',

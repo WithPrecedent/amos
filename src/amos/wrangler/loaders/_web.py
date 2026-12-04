@@ -23,6 +23,7 @@ Contents:
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import html.parser
@@ -31,11 +32,12 @@ import logging
 import pathlib
 import urllib.parse
 import zipfile
+from collections.abc import Iterator
 from typing import Any
 
 import requests
 
-from ...core import options
+from ...core import options, utilities
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +75,7 @@ class _LinkExtractor(html.parser.HTMLParser):
         super().__init__(convert_charrefs = True)
         self.links: list[tuple[str, list[str]]] = []
         self.inside: bool = False
+        self.base_href: str | None = None
 
     """ Public Methods """
 
@@ -87,7 +90,11 @@ class _LinkExtractor(html.parser.HTMLParser):
             attrs: the tag's attributes, as pairs of names and values.
 
         """
-        if tag == 'a':
+        if tag == 'base' and self.base_href is None:
+            href = dict(attrs).get('href')
+            if href:
+                self.base_href = href
+        elif tag == 'a':
             address = dict(attrs).get('href')
             self.inside = bool(address)
             if address:
@@ -176,26 +183,43 @@ def download_file(
     start = partial.stat().st_size if resume and partial.is_file() else 0
     headers = {'Range': f'bytes={start}-'} if start else {}
     seconds = options._DOWNLOAD_TIMEOUT if timeout is None else timeout
-    response = open_session(session).get(
-        url, headers = headers, stream = True, timeout = seconds)
-    try:
-        response.raise_for_status()
-        # A server that does not send parts of files sends the whole file.
-        partly = bool(start) and getattr(
-            response, 'status_code', http.HTTPStatus.OK) == (
-            http.HTTPStatus.PARTIAL_CONTENT)
-        expected = _length(response)
-        written = _write(response, partial, append = partly)
-        _check_length(written, expected, url, resume = resume)
-        if required_member is not None:
-            _check_member(partial, required_member, url)
-        partial.replace(path)
-    except BaseException:
-        if not resume:
+    with _managed_session(session) as active:
+        response = active.get(
+            url, headers = headers, stream = True, timeout = seconds)
+        if (
+            start
+            and getattr(response, 'status_code', None)
+            == http.HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE):
+            _close(response)
             partial.unlink(missing_ok = True)
-        raise
-    finally:
-        _close(response)
+            start = 0
+            response = active.get(
+                url, headers = {}, stream = True, timeout = seconds)
+        try:
+            response.raise_for_status()
+            final_url = getattr(response, 'url', None)
+            if isinstance(final_url, str) and final_url:
+                _check_scheme(final_url)
+            # A server that does not send parts of files sends the whole file.
+            partly = bool(start) and getattr(
+                response, 'status_code', http.HTTPStatus.OK) == (
+                http.HTTPStatus.PARTIAL_CONTENT)
+            expected = _length(response)
+            written = _write(response, partial, append = partly)
+            _check_length(written, expected, url, resume = resume)
+            if required_member is not None:
+                try:
+                    _check_member(partial, required_member, url)
+                except ValueError:
+                    partial.unlink(missing_ok = True)
+                    raise
+            partial.replace(path)
+        except BaseException:
+            if not resume:
+                partial.unlink(missing_ok = True)
+            raise
+        finally:
+            _close(response)
     logger.info('downloaded %s to %s', path.name, path.parent)
     return path
 
@@ -209,6 +233,7 @@ def download_linked_file(
     refresh: bool = False,
     timeout: float | None = None,
     session: Any = None,
+    resume: bool = False,
     required_member: str | None = None) -> pathlib.Path:
     """Downloads the file that a link on a web page names.
 
@@ -235,6 +260,8 @@ def download_linked_file(
             `None`, which uses `options._DOWNLOAD_TIMEOUT`.
         session: an object with a `get` method like a `requests.Session`.
             Defaults to `None`, in which case `open_session` makes one.
+        resume: whether to continue a download that stopped. Defaults to
+            `False`.
         required_member: a pattern (with "*" and "?") that the name of a file
             in the downloaded zip archive must match (see `download_file`).
             Defaults to `None`.
@@ -249,28 +276,34 @@ def download_linked_file(
 
     """
     folder = pathlib.Path(folder).expanduser()
-    if file_name and (folder / file_name).is_file() and not refresh:
-        return folder / file_name
-    session = open_session(session)
-    addresses = find_links(url, link, session = session, timeout = timeout)
-    if not addresses:
-        message = f'there is no link to {link!r} on {url}'
-        raise LookupError(message)
-    fetch = functools.partial(
-        download_file,
-        refresh = refresh,
-        timeout = timeout,
-        session = session,
-        required_member = required_member)
-    # Each address but the last is tried in turn, and the last one's error
-    # (if every one fails) is the one raised.
-    for address in addresses[:-1]:
-        try:
-            return fetch(address, folder / (file_name or _name_of(address)))
-        except ValueError as error:
-            logger.info('skipped %s: %s', address, error)
-    last = addresses[-1]
-    return fetch(last, folder / (file_name or _name_of(last)))
+    if file_name:
+        target = utilities.safe_path(folder, file_name)
+        if target.is_file() and not refresh:
+            return target
+    with _managed_session(session) as active:
+        addresses = find_links(url, link, session = active, timeout = timeout)
+        if not addresses:
+            message = f'there is no link to {link!r} on {url}'
+            raise LookupError(message)
+        fetch = functools.partial(
+            download_file,
+            refresh = refresh,
+            timeout = timeout,
+            session = active,
+            resume = resume,
+            required_member = required_member)
+        # Each address but the last is tried in turn, and the last one's error
+        # (if every one fails) is the one raised.
+        for address in addresses[:-1]:
+            try:
+                destination = utilities.safe_path(
+                    folder, file_name or _name_of(address))
+                return fetch(address, destination)
+            except ValueError as error:
+                logger.info('skipped %s: %s', address, error)
+        last = addresses[-1]
+        destination = utilities.safe_path(folder, file_name or _name_of(last))
+        return fetch(last, destination)
 
 
 def find_links(
@@ -346,21 +379,40 @@ def page_links(
     """
     _check_scheme(url)
     seconds = options._DOWNLOAD_TIMEOUT if timeout is None else timeout
-    response = open_session(session).get(url, timeout = seconds)
-    try:
-        response.raise_for_status()
-        markup = response.text
-    finally:
-        _close(response)
+    with _managed_session(session) as active:
+        response = active.get(url, timeout = seconds)
+        try:
+            response.raise_for_status()
+            markup = response.text
+            final_url = getattr(response, 'url', None)
+            base_url = (
+                final_url if isinstance(final_url, str) and final_url else url)
+        finally:
+            _close(response)
     extractor = _LinkExtractor()
     extractor.feed(markup)
     extractor.close()
+    if extractor.base_href:
+        base_url = urllib.parse.urljoin(base_url, extractor.base_href)
     return [
-        (urllib.parse.urljoin(url, address), ' '.join(''.join(words).split()))
+        (urllib.parse.urljoin(base_url, address),
+         ' '.join(''.join(words).split()))
         for address, words in extractor.links]
 
 
 """ Private Functions """
+
+
+@contextlib.contextmanager
+def _managed_session(session: Any = None) -> Iterator[Any]:
+    """Yields `session`, closing a newly created `requests.Session` on exit."""
+    owned = session is None
+    active = open_session(session)
+    try:
+        yield active
+    finally:
+        if owned:
+            _close(active)
 
 
 def _check_length(
@@ -481,10 +533,15 @@ def _name_of(url: str) -> str:
     """
     path = urllib.parse.unquote(urllib.parse.urlparse(url).path)
     name = pathlib.PurePosixPath(path).name
-    if not name:
+    if (
+        not name
+        or name in {'.', '..'}
+        or '\\' in name
+        or '/' in name
+        or ':' in name):
         message = (
-            f'{url!r} does not end in a file name: set "file_name" (such as '
-            f'"data.csv")')
+            f'{url!r} does not end in a valid file name: set "file_name" '
+            f'(such as "data.csv")')
         raise ValueError(message)
     return name
 

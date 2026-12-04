@@ -38,9 +38,10 @@ def _settings(**extra: Any) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse = True)
-def _work_in(tmp_path: pathlib.Path) -> None:
+def _work_in(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Runs each test in its own folder."""
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
 
 
 def test_create_and_apply() -> None:

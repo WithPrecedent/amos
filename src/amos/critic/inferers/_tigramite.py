@@ -34,6 +34,9 @@ _TESTS: dict[str, str] = {
     'robust_parcorr':
         'tigramite.independence_tests.robust_parcorr.RobustParCorr'}
 
+# Swaps the direction of a contemporaneous link so "cause" is at the tail.
+_REVERSED_ENDS: dict[int, int] = str.maketrans('<>', '><')
+
 
 @dataclasses.dataclass
 class Tigramite(Inferer, abc.ABC):
@@ -318,6 +321,12 @@ class TimeSeriesEffect(Tigramite):
             message = f'lag must be from 1 to max_lag ({max_lag}), not {lag}'
             raise ValueError(message)
         series, names = _series(item, self.name)
+        if treatment not in item.data.columns:
+            message = f'the column {treatment!r} is not in the data'
+            raise KeyError(message)
+        if treatment not in names:
+            message = f'{treatment!r} is not among the features of the dataset'
+            raise ValueError(message)
         tool = utilities.import_tool(self.contents)
         cause, effect = names.index(treatment), names.index(label)
         arguments = {'i': cause, 'tau': lag, 'j': effect}
@@ -422,17 +431,26 @@ def _links(results: dict[str, Any], names: Sequence[str]) -> pd.DataFrame:
 
     """
     graph = results['graph']
-    rows = [
-        {
-            'cause': names[i],
-            'effect': names[j],
-            'lag': tau,
-            'link': str(graph[i, j, tau]),
-            'strength': float(results['val_matrix'][i, j, tau]),
-            'p_value': float(results['p_matrix'][i, j, tau])}
-        for i in range(len(names)) for j in range(len(names))
-        for tau in range(graph.shape[2])
-        if graph[i, j, tau] != '' and (tau > 0 or i < j)]
+    rows = []
+    for i in range(len(names)):
+        for j in range(len(names)):
+            for tau in range(graph.shape[2]):
+                link = str(graph[i, j, tau])
+                if not link or (tau == 0 and i >= j):
+                    continue
+                cause, effect = names[i], names[j]
+                if tau == 0 and link.startswith('<') and not link.endswith('>'):
+                    # Normalize contemporaneous links pointing from j to i
+                    # (such as "<--" or "<-o") so "cause" is at the tail.
+                    cause, effect = effect, cause
+                    link = link[::-1].translate(_REVERSED_ENDS)
+                rows.append({
+                    'cause': cause,
+                    'effect': effect,
+                    'lag': tau,
+                    'link': link,
+                    'strength': float(results['val_matrix'][i, j, tau]),
+                    'p_value': float(results['p_matrix'][i, j, tau])})
     columns = ['cause', 'effect', 'lag', 'link', 'strength', 'p_value']
     return pd.DataFrame(rows, columns = columns)
 

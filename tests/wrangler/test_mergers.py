@@ -19,9 +19,10 @@ from amos.wrangler.mergers import _ranges
 
 
 @pytest.fixture(autouse = True)
-def _work_in(tmp_path: pathlib.Path) -> None:
+def _work_in(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Runs each test in its own folder."""
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture

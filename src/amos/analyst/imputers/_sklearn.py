@@ -16,6 +16,8 @@ import importlib
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import pandas as pd
+
 from ...core import base
 from ._base import Imputer
 
@@ -35,6 +37,13 @@ class IterativeImpute(Imputer):
     assumptions: ClassVar[tuple[str, ...]] = ('missing_at_random',)
 
     contents: str = 'sklearn.impute.IterativeImputer'
+
+    def select(self, item: base.Dataset) -> list[str]:
+        """Returns all numeric features if any has missing values."""
+        missing = super().select(item)
+        if not missing:
+            return []
+        return [c for c in item.features if c in set(item.numerics)]
 
     def apply(
         self,
@@ -71,6 +80,13 @@ class KnnImpute(Imputer):
 
     contents: str = 'sklearn.impute.KNNImputer'
 
+    def select(self, item: base.Dataset) -> list[str]:
+        """Returns all numeric features if any has missing values."""
+        missing = super().select(item)
+        if not missing:
+            return []
+        return [c for c in item.features if c in set(item.numerics)]
+
 
 @dataclasses.dataclass
 class MeanImpute(Imputer):
@@ -86,7 +102,8 @@ class MeanImpute(Imputer):
 
     contents: str = 'sklearn.impute.SimpleImputer'
     parameters: base.GenericDict = dataclasses.field(
-        default_factory = lambda: {'strategy': 'mean'})
+        default_factory = lambda: {
+            'strategy': 'mean', 'keep_empty_features': True})
 
 
 @dataclasses.dataclass
@@ -103,7 +120,8 @@ class MedianImpute(Imputer):
 
     contents: str = 'sklearn.impute.SimpleImputer'
     parameters: base.GenericDict = dataclasses.field(
-        default_factory = lambda: {'strategy': 'median'})
+        default_factory = lambda: {
+            'strategy': 'median', 'keep_empty_features': True})
 
 
 @dataclasses.dataclass
@@ -124,4 +142,15 @@ class ModeImpute(Imputer):
 
     contents: str = 'sklearn.impute.SimpleImputer'
     parameters: base.GenericDict = dataclasses.field(
-        default_factory = lambda: {'strategy': 'most_frequent'})
+        default_factory = lambda: {
+            'strategy': 'most_frequent', 'keep_empty_features': True})
+
+    def _to_frame(
+        self,
+        values: Any,
+        tool: Any,
+        columns: list[str],
+        index: pd.Index) -> Any:
+        """Restores original numeric/boolean dtypes when imputing mixed kinds."""
+        frame = super()._to_frame(values, tool, columns, index)
+        return frame.infer_objects()

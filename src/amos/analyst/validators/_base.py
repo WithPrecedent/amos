@@ -103,7 +103,16 @@ class Validator(base.Operation, abc.ABC):
         if self.uses_groups and column is None:
             message = f'{self.name!r} needs the name of a "groups" column'
             raise ValueError(message)
-        labels = item.data.loc[rows, column] if self.uses_groups else None
+        if self.uses_groups:
+            raw_groups = item.data.loc[rows, column].astype(object)
+            missing_groups = raw_groups.isna()
+            if missing_groups.any():
+                raw_groups = raw_groups.copy()
+                raw_groups[missing_groups] = [
+                    f'__row__{lbl}' for lbl in raw_groups.index[missing_groups]]
+            labels: Any = pd.factorize(raw_groups)[0]
+        else:
+            labels = None
         splitter = self._make_tool(item, kwargs)
         samplers = [
             tool for tool in item.fitted.values()
@@ -122,7 +131,7 @@ class Validator(base.Operation, abc.ABC):
         # `leave_one_row_out` has as many folds as rows.
         divided = enumerate(splitter.split(x, y, labels), start = 1)
         folds: list[_Fold]
-        if n_jobs == 1:
+        if n_jobs in (None, 1):
             folds = []
             for number, (learn, score) in divided:
                 folds.append(_fit_fold(
@@ -359,9 +368,19 @@ def _resampled(
     copied = positions >= 0
     x_new = x_new.copy()
     for column in others:
-        values = pd.Series(pd.NA, index = x_new.index, dtype = x[column].dtype)
-        values[copied] = x[column].to_numpy()[positions[copied]]
-        x_new[column] = values
+        source = x[column]
+        if bool(copied.all()):
+            x_new[column] = source.iloc[positions].to_numpy()
+        else:
+            dtype = base._nullable_dtype(source.dtype)
+            missing_val: Any = (
+                np.nan if pd.api.types.is_float_dtype(dtype)
+                and not isinstance(dtype, pd.Float64Dtype)
+                and not isinstance(dtype, pd.Float32Dtype)
+                else pd.NA)
+            values = pd.Series(missing_val, index = x_new.index, dtype = dtype)
+            values.iloc[copied] = source.iloc[positions[copied]].to_numpy()
+            x_new[column] = values
     return x_new[list(x.columns)], y_new
 
 
@@ -399,13 +418,21 @@ def _dataset(
     """
     label = item.require_label()
     scored = predictions.index
+    extra_cols = [label, *item.groups]
+    event = getattr(item.model, 'event', None)
+    if (
+        isinstance(event, str)
+        and event in item.data.columns
+        and event not in extra_cols):
+        extra_cols.append(event)
     dataset = base.Dataset(
-        data = item.data.loc[rows, [label, *item.groups]],
+        data = item.data.loc[rows, extra_cols],
         label = label,
         task = item.task,
         seed = item.seed,
         groups = list(item.groups))
     dataset.split(rows[~rows.isin(scored)], scored)
+    dataset.model = item.model
     dataset.predictions = predictions
     dataset.probabilities = probabilities
     return dataset
@@ -544,7 +571,9 @@ def _predict(
 
     """
     predictions = pd.Series(
-        np.asarray(estimator.predict(x)), index = x.index, name = target.label)
+        np.asarray(estimator.predict(x)).ravel(),
+        index = x.index,
+        name = target.label)
     missing = int(predictions.isna().sum())
     if missing:
         message = (

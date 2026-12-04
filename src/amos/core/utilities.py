@@ -14,11 +14,14 @@ Contents:
     preserved_logging: restores the root logger after code that changes it.
     quote_bare_values: puts quotes around the words in an expression that are
         not columns.
+    safe_filename: returns a name that is safe to use as one part of a path.
+    safe_path: joins a name to a folder, checking that it stays inside it.
     search_space: divides parameters into fixed values and values to search.
     select_columns: returns the names of columns, checking that they are in
         the data.
     technique_and_step: returns the technique that a step wraps and the
         step's name.
+    unwrap_categorical: returns categorical values as their plain values.
 
 """
 
@@ -28,9 +31,11 @@ import contextlib
 import ctypes
 import functools
 import importlib.metadata
+import importlib.util
 import inspect
 import keyword
 import logging
+import pathlib
 import platform
 import re
 import sys
@@ -39,11 +44,13 @@ from typing import TYPE_CHECKING, Any
 
 import chrisjen
 import chrisjen.utilities
+import numpy as np
+import pandas as pd
 
 from . import options
 
 if TYPE_CHECKING:
-    import pandas as pd
+    pass
 
 # Names of NVIDIA's CUDA driver library on Linux and on Windows.
 _CUDA_DRIVERS: tuple[str, ...] = ('libcuda.so.1', 'libcuda.so', 'nvcuda.dll')
@@ -53,14 +60,24 @@ _CUDA_DRIVERS: tuple[str, ...] = ('libcuda.so.1', 'libcuda.so', 'nvcuda.dll')
 _COMPUTE_CAPABILITY: tuple[int, int] = (75, 76)
 # The kinds of hyperparameter search that models support.
 _SEARCHES: frozenset[str] = frozenset({'grid', 'optuna', 'random'})
-# Text in quotes or backticks (which `quote_bare_values` leaves alone), or a
-# word ("word") that is not after a letter, digit, ".", or "@" and is not
-# followed by "(", ".", or a single "=" (so not part of a number, an
-# attribute, a local variable, the name of a function, something with an
-# attribute, or the target of an assignment).
+# Text in quotes (with optional Python string prefixes such as r'...' or
+# f"...") or backticks (which `quote_bare_values` leaves alone), or a word
+# ("word") that is not after a letter, digit, ".", or "@" and is not followed
+# by "(", ".", or a single "=" (so not part of a number, an attribute, a local
+# variable, the name of a function, something with an attribute, or the target
+# of an assignment).
 _BARE_WORD: re.Pattern[str] = re.compile(
-    r"'(?:[^'\\]|\\.)*'|" + r'"(?:[^"\\]|\\.)*"|`[^`]*`'
+    r"(?:[rRbBuUfF]{1,2})?'(?:[^'\\]|\\.)*'|"
+    r'(?:[rRbBuUfF]{1,2})?"(?:[^"\\]|\\.)*"|`[^`]*`'
     r'|(?<![\w.@])(?P<word>[A-Za-z_]\w*)\b(?!\s*[(.])(?!\s*=(?!=))')
+# Words recognized as numeric literals / special constants by pandas query/eval.
+_EXPRESSION_CONSTANTS: frozenset[str] = frozenset({'nan', 'NaN', 'inf', 'Inf'})
+# A comparison operator following a word (meaning the word is on the left-hand
+# side and should be a column name, not a bare string value).
+_FOLLOWING_COMPARISON: re.Pattern[str] = re.compile(
+    r'^\s*(?:==|!=|<=|>=|<|>|\bnot\s+in\b|\bin\b)')
+# Characters forbidden or unsafe in a single path segment.
+_UNSAFE_SEGMENT: re.Pattern[str] = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # The name of the package at the start of a requirement (such as
 # "scikit-learn>=1.5") and the extra in its marker (such as
 # "; extra == 'sampling'").
@@ -217,7 +234,6 @@ def feature_names(model: Any, columns: Iterable[Any]) -> list[Any] | None:
         for name in names]
 
 
-@functools.cache
 def gpus() -> tuple[dict[str, Any], ...]:
     """Describes the NVIDIA GPUs that models can be fitted on.
 
@@ -231,6 +247,21 @@ def gpus() -> tuple[dict[str, Any], ...]:
         For each GPU, its "name", its "compute_capability" (such as "6.1"),
             its "memory" in GiB, and the newest version of "cuda" that the
             driver supports. Empty if there is no NVIDIA driver or GPU.
+
+    """
+    return tuple(dict(found) for found in _gpus())
+
+
+@functools.cache
+def _gpus() -> tuple[dict[str, Any], ...]:
+    """Queries NVIDIA's CUDA driver once and caches the GPU descriptions.
+
+    `gpus` returns copies of these, so that a caller that changes one does
+    not change the cached answer.
+
+    Returns:
+        For each GPU, its "name", "compute_capability", "memory", and "cuda"
+            (see `gpus`). Empty if there is no NVIDIA driver or GPU.
 
     """
     driver = _cuda_driver()
@@ -247,11 +278,12 @@ def gpus() -> tuple[dict[str, Any], ...]:
     found = []
     for number in range(count.value):
         device = ctypes.c_int()
+        if driver.cuDeviceGet(ctypes.byref(device), number) != 0:
+            continue
         name = ctypes.create_string_buffer(256)
         major, minor = ctypes.c_int(), ctypes.c_int()
         memory = ctypes.c_size_t()
         answers = (
-            driver.cuDeviceGet(ctypes.byref(device), number),
             driver.cuDeviceGetName(name, len(name), device),
             driver.cuDeviceGetAttribute(
                 ctypes.byref(major), _COMPUTE_CAPABILITY[0], device),
@@ -292,6 +324,12 @@ def import_tool(tool: str | Callable[..., Any]) -> Any:
         package = tool.split('.')[0].split(':')[0]
         extra = _extra_of(package)
         if extra is None:
+            raise
+        if (
+            isinstance(error, ModuleNotFoundError)
+            and error.name is not None
+            and error.name.split('.')[0] != package
+            and importlib.util.find_spec(package) is not None):
             raise
         message = (
             f'{error}. The {package!r} package is optional: install it with '
@@ -388,7 +426,10 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
         `expression`, with quotes around the words that are values.
 
     """
-    columns = {str(c) for c in data.columns}
+    column_map: dict[str, Any] = {}
+    for column in data.columns:
+        column_map.setdefault(str(column), column)
+    columns = set(column_map)
 
     def quote(match: re.Match[str]) -> str:
         """Returns the text of `match`, in quotes if it is a bare value.
@@ -405,15 +446,22 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
 
         """
         word = match.group('word')
-        if word is None or keyword.iskeyword(word):
+        if (
+            word is None
+            or keyword.iskeyword(word)
+            or word in _EXPRESSION_CONSTANTS):
             return match.group(0)
         if word not in columns:
+            # A word immediately followed by a comparison operator is a
+            # column name (possibly a typo), not a bare string value.
+            if _FOLLOWING_COMPARISON.match(expression[match.end():]):
+                return match.group(0)
             return repr(word)
         compared = _COMPARED_COLUMN.search(expression[:match.start()])
         if compared is not None:
             other = compared.group('column').strip('`')
             if other in columns and (
-                data[other].astype(str) == word).to_numpy().any():
+                data[column_map[other]].astype(str) == word).to_numpy().any():
                 message = (
                     f'{word!r} in {expression!r} is both a column and a '
                     f'value of {other!r}: put the value in quotes, or the '
@@ -423,6 +471,87 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
         return match.group(0)
 
     return _BARE_WORD.sub(quote, expression)
+
+
+def safe_filename(name: str, fallback: str = 'file') -> str:
+    """Returns a single safe path segment derived from `name`.
+
+    Args:
+        name: raw filename or label.
+        fallback: name to use if nothing safe remains. Defaults to "file".
+
+    Returns:
+        A sanitized single-segment filename without path separators or drive
+            prefixes.
+
+    """
+    cleaned = _UNSAFE_SEGMENT.sub('_', str(name)).strip(' .')
+    if not cleaned or cleaned in {'.', '..'}:
+        return fallback
+    return cleaned
+
+
+def safe_path(
+    base: pathlib.Path | str,
+    name: pathlib.Path | str) -> pathlib.Path:
+    """Returns `base / name`, verifying that it stays inside `base`.
+
+    Args:
+        base: directory that the resulting path must stay inside.
+        name: relative path or filename under `base`.
+
+    Raises:
+        ValueError: if `name` is empty, absolute, contains a Windows drive
+            or backslash traversal, or resolves outside `base`.
+
+    Returns:
+        The joined path inside `base`.
+
+    """
+    text = str(name)
+    if not text or text in {'.', '..'}:
+        message = f'invalid file name {name!r}'
+        raise ValueError(message)
+    root = pathlib.Path(base).resolve()
+    candidate = pathlib.Path(text)
+    if candidate.is_absolute() or candidate.drive:
+        message = f'path {name!r} escapes {root}'
+        raise ValueError(message)
+    joined = (root / candidate).resolve()
+    try:
+        joined.relative_to(root)
+    except ValueError as error:
+        message = f'path {name!r} escapes {root}'
+        raise ValueError(message) from error
+    return pathlib.Path(base) / candidate
+
+
+def unwrap_categorical(values: pd.Series) -> pd.Series:
+    """Returns `values` unwrapped from `CategoricalDtype` without NA crashes.
+
+    Unwrapping an integer or boolean `Categorical` that contains missing values
+    via `astype(categories.dtype)` raises a `ValueError` in pandas; this helper
+    promotes to the corresponding nullable extension dtype when needed.
+
+    Args:
+        values: a pandas `Series`.
+
+    Returns:
+        `values` converted to its underlying category dtype (nullable if
+            needed), or `values` itself if it is not categorical.
+
+    """
+    if not isinstance(values.dtype, pd.CategoricalDtype):
+        return values
+    target: Any = values.cat.categories.dtype
+    if values.isna().any() and isinstance(target, np.dtype):
+        if target == np.dtype('bool'):
+            target = pd.BooleanDtype()
+        elif np.issubdtype(target, np.signedinteger):
+            target = f'Int{target.itemsize * 8}'
+        elif np.issubdtype(target, np.unsignedinteger):
+            target = f'UInt{target.itemsize * 8}'
+    return values.astype(target)
 
 
 def search_space(

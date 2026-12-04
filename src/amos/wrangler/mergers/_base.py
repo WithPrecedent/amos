@@ -23,7 +23,7 @@ import nagata
 import numpy as np
 import pandas as pd
 
-from ...core import base
+from ...core import base, utilities
 from .. import loaders
 
 if TYPE_CHECKING:
@@ -183,11 +183,14 @@ class Merger(base.Operation, abc.ABC):
         positions = _positions(
             self.match(data, other, **kwargs), data, other, self.name)
         if columns is None:
-            # The keys of the other table repeat those of the data.
-            keys = camina.listify(kwargs.get('other_on'))
+            # The keys of the other table repeat those of the data. With a
+            # prefix, non-key columns that collide with `data` are kept under
+            # their prefixed names instead of being silently dropped.
+            keys = camina.listify(kwargs.get('other_on')) or camina.listify(
+                kwargs.get('on'))
             columns = [
                 c for c in other.columns
-                if c not in data.columns and c not in keys]
+                if c not in keys and (prefix or c not in data.columns)]
         added = _added(
             data,
             other,
@@ -526,9 +529,7 @@ def _plain(values: pd.Series) -> pd.Series:
             column as it is.
 
     """
-    if isinstance(values.dtype, pd.CategoricalDtype):
-        return values.astype(values.cat.categories.dtype)
-    return values
+    return utilities.unwrap_categorical(values)
 
 
 def _positions(
@@ -554,8 +555,13 @@ def _positions(
     """
     try:
         positions = np.asarray(found, dtype = 'int64')
-    except (TypeError, ValueError):
-        positions = np.empty(0, dtype = 'int64')
+    except (TypeError, ValueError) as error:
+        message = (
+            f'the match method of {technique!r} must return the position of '
+            f'a row of the other table (or -1) for each of the {len(data)} '
+            f'rows of the data'
+        )
+        raise ValueError(message) from error
     if positions.shape != (len(data),) or (
         len(positions) > 0
         and (positions.min() < -1 or positions.max() >= len(other))):
@@ -617,10 +623,26 @@ def _same(
 
     """
     if kind == 'numbers' and not (exact and first.dtype == second.dtype):
+        if (
+            exact
+            and pd.api.types.is_integer_dtype(first.dtype)
+            and pd.api.types.is_integer_dtype(second.dtype)):
+            return first.astype('Int64'), second.astype('Int64')
         return first.astype('float64'), second.astype('float64')
-    if kind == 'dates' and first.dt.tz is None and second.dt.tz is None:
-        return (
-            first.astype('datetime64[ns]'), second.astype('datetime64[ns]'))
+    if kind == 'dates':
+        if first.dt.tz is None and second.dt.tz is None:
+            try:
+                return (
+                    first.astype('datetime64[ns]'),
+                    second.astype('datetime64[ns]'))
+            except pd.errors.OutOfBoundsDatetime:
+                return (
+                    first.astype('datetime64[us]'),
+                    second.astype('datetime64[us]'))
+        if first.dt.tz is not None and second.dt.tz is not None:
+            return (
+                first.dt.tz_convert('UTC').astype('datetime64[us, UTC]'),
+                second.dt.tz_convert('UTC').astype('datetime64[us, UTC]'))
     if kind == 'text':
         if ignorecase:
             return _folded(first), _folded(second)

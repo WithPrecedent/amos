@@ -241,7 +241,7 @@ techniques have none are left out).
 | [`gee`][amos.models.GEE] | [`no_multicollinearity`][amos.core.assumptions.NoMulticollinearity] | [`numeric_features`][amos.core.needs.NumericFeatures], [`no_missing_values`][amos.core.needs.NoMissingValues], [`more_rows_than_features`][amos.core.needs.MoreRowsThanFeatures] |
 | [`generalized_poisson`][amos.models.GeneralizedPoisson] | [`independent_errors`][amos.core.assumptions.IndependentErrors] | [`count_label`][amos.core.needs.CountLabel], [`numeric_features`][amos.core.needs.NumericFeatures], [`no_missing_values`][amos.core.needs.NoMissingValues], [`more_rows_than_features`][amos.core.needs.MoreRowsThanFeatures] |
 | [`glm`][amos.models.GLM] | [`independent_errors`][amos.core.assumptions.IndependentErrors], [`no_multicollinearity`][amos.core.assumptions.NoMulticollinearity] | [`numeric_features`][amos.core.needs.NumericFeatures], [`no_missing_values`][amos.core.needs.NoMissingValues], [`more_rows_than_features`][amos.core.needs.MoreRowsThanFeatures] |
-| [`gpboost`][amos.models.Gpboost] | none | none |
+| [`gpboost`][amos.models.Gpboost] | none | [`binary_label`][amos.core.needs.BinaryLabel] |
 | [`gradient_boosting`][amos.models.GradientBoosting] | none | none |
 | [`knn`][amos.models.KNN] | [`similar_scales`][amos.core.assumptions.SimilarScales] | [`numeric_features`][amos.core.needs.NumericFeatures], [`no_missing_values`][amos.core.needs.NoMissingValues], [`max_rows`][amos.core.needs.MaxRows], [`max_features`][amos.core.needs.MaxFeatures] |
 | [`lasso`][amos.models.Lasso] | [`linearity`][amos.core.assumptions.Linearity], [`similar_scales`][amos.core.assumptions.SimilarScales] | [`numeric_features`][amos.core.needs.NumericFeatures], [`no_missing_values`][amos.core.needs.NoMissingValues] |

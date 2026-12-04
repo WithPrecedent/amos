@@ -64,17 +64,28 @@ class CleanBooleans(Cleaner):
         """
         trues = _words(true_values)
         falses = _words(false_values)
+        custom = trues != list(_TRUE) or falses != list(_FALSE)
         for column in utilities.select_columns(data, columns or []):
             values = data[column]
             if pd.api.types.is_bool_dtype(values.dtype):
                 continue
-            if pd.api.types.is_numeric_dtype(values.dtype):
-                true = (values == 1).to_numpy(dtype = bool)
-                false = (values == 0).to_numpy(dtype = bool)
+            if pd.api.types.is_numeric_dtype(values.dtype) and not custom:
+                true = (values == 1).fillna(value = False).to_numpy(
+                    dtype = bool)
+                false = (values == 0).fillna(value = False).to_numpy(
+                    dtype = bool)
             else:
-                words = values.astype('str').str.strip().str.lower()
-                true = words.isin(trues).to_numpy(dtype = bool)
-                false = words.isin(falses).to_numpy(dtype = bool)
+                if pd.api.types.is_numeric_dtype(values.dtype):
+                    # Normalize numeric strings (e.g. 1.0 -> '1') when custom
+                    # mappings are given.
+                    words = values.astype('str').str.strip().str.lower().str.replace(
+                        r'\.0$', '', regex = True)
+                else:
+                    words = values.astype('str').str.strip().str.lower()
+                true = words.isin(trues).fillna(value = False).to_numpy(
+                    dtype = bool)
+                false = words.isin(falses).fillna(value = False).to_numpy(
+                    dtype = bool)
             flags = pd.array(true, dtype = 'boolean')
             flags[~(true | false)] = pd.NA
             data[column] = pd.Series(flags, index = values.index)
@@ -125,11 +136,22 @@ class CleanDates(Cleaner):
             values = data[column]
             if isinstance(values.dtype, pd.CategoricalDtype):
                 values = values.astype('str')
-            data[column] = pd.to_datetime(
-                values,
-                errors = 'coerce',
-                format = date_format,
-                dayfirst = dayfirst)
+            elif pd.api.types.is_integer_dtype(values.dtype):
+                # Avoid interpreting integer years (e.g. 2020) as nanoseconds.
+                values = values.astype('str')
+            try:
+                data[column] = pd.to_datetime(
+                    values,
+                    errors = 'coerce',
+                    format = date_format,
+                    dayfirst = dayfirst)
+            except ValueError:
+                data[column] = pd.to_datetime(
+                    values,
+                    errors = 'coerce',
+                    format = date_format,
+                    dayfirst = dayfirst,
+                    utc = True)
         return data
 
 
@@ -180,21 +202,37 @@ class CleanNumbers(Cleaner):
             raise ValueError(message)
         digits = r'\d+'
         if thousands:
-            digits += rf'(?:{re.escape(thousands)}\d{{3}})*'
-        point = re.escape(decimal)
+            digits += rf'(?:{re.escape(thousands)}\d{{3}})*(?!\d)'
+        if decimal:
+            point = re.escape(decimal)
+            magnitude = rf'(?:{digits}(?:{point}\d*)?|{point}\d+)'
+        else:
+            magnitude = digits
+        # Capture optional sign (including before currency symbols) or
+        # accounting parentheses such as "($1,234.50)".
+        currency = r'[$€£¥₹\s]*'
         pattern = (
-            rf'([-+]?(?:{digits}(?:{point}\d*)?|{point}\d+)'
-            rf'(?:[eE][-+]?\d+)?)')
+            rf'(?P<paren>\({currency}(?P<pnum>{magnitude}(?:[eE][-+]?\d+)?)\))|'
+            rf'(?P<sign>[-+])?{currency}(?P<num>{magnitude}(?:[eE][-+]?\d+)?)')
         for column in utilities.select_columns(data, columns or []):
             values = data[column]
-            if pd.api.types.is_numeric_dtype(values.dtype):
+            if (
+                pd.api.types.is_numeric_dtype(values.dtype)
+                and not pd.api.types.is_bool_dtype(values.dtype)):
                 continue
-            found = values.astype('str').str.extract(pattern, expand = False)
+            text = (
+                values.astype('str')
+                .str.replace('\u2212', '-', regex = False)
+                .str.replace('\u2013', '-', regex = False))
+            extracted = text.str.extract(pattern)
+            negative = extracted['paren'].notna() | (extracted['sign'] == '-')
+            found = extracted['pnum'].fillna(extracted['num'])
             if thousands:
                 found = found.str.replace(thousands, '', regex = False)
-            if decimal != '.':
+            if decimal and decimal != '.':
                 found = found.str.replace(decimal, '.', regex = False)
-            data[column] = pd.to_numeric(found, errors = 'coerce')
+            numeric = pd.to_numeric(found, errors = 'coerce')
+            data[column] = numeric.where(~negative, -numeric)
         return data
 
 

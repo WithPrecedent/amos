@@ -580,10 +580,23 @@ class Dataset:
 
         """
         if isinstance(item, Dataset):
+            if task is not None and task not in _TASKS:
+                message = f'task must be one of {_TASKS}, not {task!r}'
+                raise ValueError(message)
             if item.label is None and label is not None:
+                if label in item.groups:
+                    message = f'the label {label!r} cannot also be a group'
+                    raise ValueError(message)
+                if item.order is not None and label == item.order:
+                    message = (
+                        f'the order {item.order!r} cannot also be the label '
+                        f'or a group'
+                    )
+                    raise ValueError(message)
                 item.label = label
-                item.task = task or (
-                    item.infer_task() if item.has_label else None)
+                if item.task is None:
+                    item.task = task or (
+                        item.infer_task() if item.has_label else None)
             if item.task is None and task is not None:
                 item.task = task
             if item.seed is None:
@@ -708,6 +721,24 @@ class Dataset:
         return self.test is not None
 
     @property
+    def model_kind(self) -> str | None:
+        """Returns the canonical kind of the technique that fitted the model.
+
+        Unlike `model_name`, this is the technique's class name in snake case
+        even when the user gave the model a custom `name` (such as
+        `OLS(name = 'my_ols')`).
+
+        Returns:
+            The canonical technique name of the last model in `history`, or
+                `None` if no model has been fitted.
+
+        """
+        for entry in reversed(self.history):
+            if entry.get('role') == 'model':
+                return str(entry.get('kind') or entry.get('technique'))
+        return None
+
+    @property
     def model_name(self) -> str | None:
         """Returns the name of the technique that fitted the dataset's model.
 
@@ -824,7 +855,9 @@ class Dataset:
                 return 'classify'
             return 'regress'
         values = label.dropna()
-        if unique <= 2 and bool((values == values.round()).all()):  # noqa: PLR2004
+        if (
+            0 < unique <= 2  # noqa: PLR2004
+            and bool((values == values.round()).all())):
             return 'classify'
         return 'regress'
 
@@ -930,11 +963,21 @@ class Dataset:
                 np.asarray(origins))
             copied = positions >= 0
             for column in kept:
-                values = pd.Series(
-                    pd.NA, index = rows.index, dtype = training[column].dtype)
-                values[copied] = training[column].to_numpy()[
-                    positions[copied]]
-                rows[column] = values
+                source = training[column]
+                if bool(copied.all()):
+                    rows[column] = source.iloc[positions].to_numpy()
+                else:
+                    dtype = _nullable_dtype(source.dtype)
+                    missing: Any = (
+                        np.nan if pd.api.types.is_float_dtype(dtype)
+                        and not isinstance(dtype, pd.Float64Dtype)
+                        and not isinstance(dtype, pd.Float32Dtype)
+                        else pd.NA)
+                    values = pd.Series(
+                        missing, index = rows.index, dtype = dtype)
+                    values.iloc[copied] = source.iloc[
+                        positions[copied]].to_numpy()
+                    rows[column] = values
         rows.index = self._new_labels(len(rows))
         rows = rows[self.data.columns]
         test = self.data.loc[self.test_rows] if self.is_split else None
@@ -988,6 +1031,16 @@ class Dataset:
             message = 'the new columns must have the same index as the data'
             raise ValueError(message)
         removed = set(columns)
+        protected = {
+            c for c in (self.label, self.order, *self.groups)
+            if c is not None}
+        blocked = [c for c in columns if c in protected]
+        if blocked:
+            message = (
+                f'cannot replace protected columns {blocked} (label, groups, '
+                f'or order)'
+            )
+            raise ValueError(message)
         kept = [c for c in self.data.columns if c not in removed]
         clashes = [c for c in values.columns if c in kept]
         if clashes:
@@ -1003,6 +1056,8 @@ class Dataset:
         after = [c for c in self.data.columns[place:] if c not in removed]
         self.data = pd.concat(
             [self.data[before], values, self.data[after]], axis = 1)
+        for name in removed | set(values.columns):
+            self.kinds.pop(name, None)
 
     """ Private Methods """
 
@@ -1757,7 +1812,7 @@ def _validate_groups(
         The names of the group columns.
 
     """
-    names: list[str] = camina.listify(groups)
+    names: list[str] = list(dict.fromkeys(camina.listify(groups)))
     missing = [g for g in names if g not in data.columns]
     if missing:
         message = f'the groups {missing} are not columns of the data'
@@ -1766,6 +1821,27 @@ def _validate_groups(
         message = f'the label {label!r} cannot also be a group'
         raise ValueError(message)
     return names
+
+
+def _nullable_dtype(dtype: Any) -> Any:
+    """Returns a dtype compatible with `dtype` that can hold missing values.
+
+    Args:
+        dtype: a pandas or numpy column dtype.
+
+    Returns:
+        A nullable extension dtype for non-nullable numpy integer and boolean
+            dtypes, and `dtype` itself otherwise.
+
+    """
+    if isinstance(dtype, np.dtype):
+        if dtype == np.dtype('bool'):
+            return pd.BooleanDtype()
+        if np.issubdtype(dtype, np.signedinteger):
+            return f'Int{dtype.itemsize * 8}'
+        if np.issubdtype(dtype, np.unsignedinteger):
+            return f'UInt{dtype.itemsize * 8}'
+    return dtype
 
 
 def _validate_order(

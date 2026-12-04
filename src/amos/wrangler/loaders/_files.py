@@ -51,7 +51,10 @@ class LoadFile(Loader):
             The loaded data.
 
         """
-        return self.read(source, **kwargs)
+        result = self.read(source, **kwargs)
+        if isinstance(result, str):
+            return pd.DataFrame({'text': [result]})
+        return result
 
 
 @dataclasses.dataclass
@@ -191,9 +194,11 @@ def _combine(
             f'load them separately, or set "pattern" to choose one kind'
         )
         raise ValueError(message)
-    tables = [
-        table.assign(**{file_column: name})
-        for name, table in zip(names, loaded, strict = True)]
+    tables = []
+    for name, table in zip(names, loaded, strict = True):
+        copied = table.copy()
+        copied[file_column] = name
+        tables.append(copied)
     data = pd.concat(tables, ignore_index = True)
     order = [file_column, *[c for c in data.columns if c != file_column]]
     return cast('pd.DataFrame', data[order])
