@@ -1,3 +1,7 @@
+<p align="center">
+<img src="https://raw.githubusercontent.com/WithPrecedent/amos/main/docs/img/logo.webp" alt="AMOS: Automated Modeling for Open Scholarship" width="400"/>
+</p>
+
 # amos
 
 | | |
@@ -17,7 +21,6 @@
 <img src="https://media.giphy.com/media/rSi5EIResK2kW2B1NB/giphy.gif" height="300"/>
 </p>
 
-**A**utomated **M**odeling for **O**pen **S**cholarship. \
 Like the Rocinante's
 mechanic in *The Expanse*, `amos` makes the dirty jobs of a data science
 project (cleaning, describing, munging, preprocessing, modeling, evaluating,

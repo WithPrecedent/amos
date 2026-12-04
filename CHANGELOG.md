@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## Unreleased
+
+### Documentation
+
+* Added the AMOS logo to the top of the README and removed the
+  spelled-out acronym line beneath the banner GIF.
+
 ## 0.11.0
 
 ### Security & Safety
