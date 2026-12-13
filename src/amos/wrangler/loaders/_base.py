@@ -24,6 +24,7 @@ import nagata
 import pandas as pd
 
 from ...core import base, clerks, options, utilities
+from . import _web
 
 if TYPE_CHECKING:
     import chrisjen
@@ -37,7 +38,8 @@ _COMPRESSIONS: frozenset[str] = frozenset({
 # "encoding" is given.
 _TEXT_FORMATS: frozenset[str] = frozenset({'text'})
 # Formats of the clerk that execute arbitrary code on load (pickle/joblib).
-_UNSAFE_FORMATS: frozenset[str] = frozenset({'joblib', 'pickle'})
+_UNSAFE_FORMATS: frozenset[str] = frozenset({
+    'hdf', 'joblib', 'pickle'})
 # Settings in the "general" section that are the default parameters of a
 # loader built from a project's settings.
 _GENERAL: tuple[str, ...] = (
@@ -181,7 +183,10 @@ class Loader(base.Operation, abc.ABC):
         loaded.history = [*list(item.history), *saved]
         rows, columns = loaded.data.shape
         loaded.record(
-            self.name, source = str(source), rows = rows, columns = columns)
+            self.name,
+            source = _web._redacted(str(source)),
+            rows = rows,
+            columns = columns)
         return loaded
 
     def read(
@@ -211,10 +216,11 @@ class Loader(base.Operation, abc.ABC):
             member: the file to load from a zip archive, which is extracted
                 to a folder named for the archive. Defaults to `None`, which
                 loads `path` itself.
-            allow_unsafe: whether to allow loading pickle/joblib files that
-                can execute arbitrary code. Defaults to `True` for local
-                files (such as checkpoints saved by `save_data`); `Download`
-                defaults this to `False`.
+            allow_unsafe: whether to allow loading pickle, joblib, and hdf
+                files, which can execute arbitrary code. Defaults to `True`
+                for a local file that is named (such as a checkpoint saved by
+                `save_data`); `Download` and `LoadFiles` default this to
+                `False`.
             **kwargs: parameters for the reader.
 
         Raises:
@@ -317,7 +323,10 @@ def _extract(archive: pathlib.Path, member: str) -> pathlib.Path:
         if member not in names:
             message = f'{member!r} is not in {archive.name!r}, which has {names}'
             raise KeyError(message)
-        return pathlib.Path(opened.extract(member, archive.with_suffix('')))
+        folder = (
+            archive.with_suffix('') if archive.suffix
+            else archive.with_name(f'{archive.name}_files'))
+        return pathlib.Path(opened.extract(member, folder))
 
 
 def _find(path: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import pickle
 import zipfile
 from typing import Any
 
@@ -316,3 +317,56 @@ def test_a_project_without_data_or_a_loader_waits() -> None:
     assert project.result is None
     with pytest.raises(ValueError, match = 'loader'):
         project.apply()
+
+
+class _Marker:
+    """An object that makes a file when it is unpickled."""
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self.path = path
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return pathlib.Path.touch, (self.path,)
+
+
+def test_a_download_does_not_run_code(
+    server: LocalServer,
+    tmp_path: pathlib.Path) -> None:
+    mark = tmp_path / 'mark'
+    web = tmp_path / 'web'
+    (web / 'data.pkl').write_bytes(pickle.dumps(_Marker(mark)))
+    (web / 'page.html').write_text('<a href="/data.pkl">Data</a>')
+    loader = loaders.Download()
+    with pytest.raises(ValueError, match = 'allow_unsafe'):
+        loader.load(f'{server.url}/data.pkl')
+    with pytest.raises(ValueError, match = 'allow_unsafe'):
+        loader.load(f'{server.url}/page.html', link = 'data')
+    assert not mark.exists()
+    loader.load(f'{server.url}/data.pkl', allow_unsafe = True)
+    assert mark.exists()
+
+
+def test_load_files_does_not_run_code(tmp_path: pathlib.Path) -> None:
+    mark = tmp_path / 'mark'
+    folder = tmp_path / 'batch'
+    folder.mkdir()
+    (folder / 'a.pkl').write_bytes(pickle.dumps(_Marker(mark)))
+    with pytest.raises(ValueError, match = 'allow_unsafe'):
+        loaders.LoadFiles().load(folder)
+    assert not mark.exists()
+
+
+def test_load_file_still_loads_a_pickle_that_it_is_given(
+    tmp_path: pathlib.Path) -> None:
+    path = tmp_path / 'data.pkl'
+    pd.DataFrame({'x': [1]}).to_pickle(path)
+    assert loaders.LoadFile().load(path)['x'].tolist() == [1]
+
+
+def test_a_member_of_an_archive_without_an_extension(
+    tmp_path: pathlib.Path) -> None:
+    path = tmp_path / 'export'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('data.csv', 'x\n1\n')
+    data = loaders.LoadFile().load(path, member = 'data.csv')
+    assert data['x'].tolist() == [1]

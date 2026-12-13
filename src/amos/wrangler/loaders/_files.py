@@ -89,6 +89,7 @@ class LoadFiles(Loader):
         text_column: str = 'text',
         limit: int | None = None,
         workers: int | None = None,
+        allow_unsafe: bool = False,
         **kwargs: Any) -> pd.DataFrame:
         """Loads the files at `source` into one table.
 
@@ -114,13 +115,17 @@ class LoadFiles(Loader):
                 `None`, which loads every file.
             workers: most threads that read files at once. Defaults to `None`,
                 which lets Python choose (from the number of processors).
+            allow_unsafe: whether to load pickle, joblib, and hdf files, which
+                can execute arbitrary code. Defaults to `False`, since a
+                folder may hold files that you did not mean to load.
             **kwargs: parameters for `read`, such as "file_format" and
                 parameters for the reader (such as "sep").
 
         Raises:
             FileNotFoundError: if there are no files to load.
             TypeError: if a file holds neither a table nor text.
-            ValueError: if some files are tables and others are text.
+            ValueError: if some files are tables and others are text, or a
+                file can execute code and `allow_unsafe` is `False`.
 
         Returns:
             The rows of every file, numbered from 0, with `file_column`
@@ -142,7 +147,9 @@ class LoadFiles(Loader):
         with concurrent.futures.ThreadPoolExecutor(
             max_workers = workers) as pool:
             loaded = list(pool.map(
-                functools.partial(self.read, **kwargs), paths))
+                functools.partial(
+                    self.read, allow_unsafe = allow_unsafe, **kwargs),
+                paths))
         return _combine(
             [name for _, name in found],
             loaded,

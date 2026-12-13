@@ -123,9 +123,9 @@ class Model(base.Operation, abc.ABC):
         Args:
             item: the dataset to model. It must have a label.
             search: "grid", "random", or "optuna" to search for the best
-                values of any parameter given as a list. Defaults to `None`,
-                which does not search (and passes lists to the model as they
-                are).
+                values of any parameter given as a list (except those that
+                name columns, such as "groups"). Defaults to `None`, which
+                does not search (and passes lists to the model as they are).
             cv: number of cross-validation folds for a search, which keep
                 the rows of each of the dataset's first groups together if
                 it has groups. Defaults to 5.
@@ -134,7 +134,8 @@ class Model(base.Operation, abc.ABC):
             scoring: scikit-learn scorer for a search (such as "roc_auc").
                 Defaults to `None`, which uses the Matthews correlation
                 coefficient to classify and R² to regress (see
-                `utilities.default_scorer`).
+                `utilities.default_scorer`), or, for `cox`, the concordance
+                index.
             **kwargs: parameters for the model. Any "plots", "evaluators",
                 or "inferers" (the techniques that replace a workflow's for
                 this model) are left out.
@@ -151,7 +152,7 @@ class Model(base.Operation, abc.ABC):
             k: v for k, v in kwargs.items()
             if k not in base._MODEL_SPECIFIC_GENRES}
         task = self._check_task(item)
-        scoring = _resolve_scorer(scoring or utilities.default_scorer(task))
+        scoring = self._scorer(scoring, task)
         extras = self._extra_columns(item, kwargs)
         self._check_features(item, extras)
         path = self._choose_tool(task)
@@ -203,6 +204,7 @@ class Model(base.Operation, abc.ABC):
                 f'fitted on the CPU instead: {error}',
                 category = base.AmosWarning,
                 stacklevel = 2)
+        item.forget_model()
         item.model = estimator
         self._predict(item, estimator, task, columns)
         if hasattr(estimator, 'coefficients'):
@@ -459,6 +461,22 @@ class Model(base.Operation, abc.ABC):
         """
         return search_folds(item, x, y, cv)
 
+    def _scorer(self, scoring: Any, task: str) -> Any:
+        """Returns the scorer of a search.
+
+        Subclasses whose label needs a scorer of its own override this.
+
+        Args:
+            scoring: the scorer that was asked for, or `None`.
+            task: "classify" or "regress".
+
+        Returns:
+            The scorer, as scikit-learn takes it. `None` is the `score` method
+                of the tool.
+
+        """
+        return _resolve_scorer(scoring or utilities.default_scorer(task))
+
     def _search(
         self,
         item: base.Dataset,
@@ -493,6 +511,13 @@ class Model(base.Operation, abc.ABC):
             The best model, refitted to every training row.
 
         """
+        samplers = [
+            tool for tool in item.fitted.values()
+            if hasattr(tool, 'fit_resample')]
+        if samplers and len(item.synthetic):
+            return self._search_resampled(
+                item, estimator, x, y, samplers, space = space,
+                search = search, cv = cv, n_iter = n_iter, scoring = scoring)
         folds = self._folds(item, x, y, cv)
         if search == 'optuna':
             return self._search_optuna(
@@ -517,6 +542,67 @@ class Model(base.Operation, abc.ABC):
         item.tables[f'{self.name}_search'] = (
             results[columns].sort_values('rank_test_score'))
         return searcher.best_estimator_
+
+    def _search_resampled(
+        self,
+        item: base.Dataset,
+        estimator: Any,
+        x: pd.DataFrame,
+        y: pd.Series,
+        samplers: Sequence[Any],
+        *,
+        space: dict[str, Any],
+        **options: Any) -> Any:
+        """Searches on real rows, resampling the training part of each fold.
+
+        A sampler copies rows or makes rows up from others, so a fold of
+        resampled rows would score the model on near copies of the rows that
+        it learned from. Instead, the folds divide the real rows, and the
+        samplers are applied again to the rows that each fold learns from,
+        as validators apply them. The best parameters are then fitted to
+        every training row (the resampled ones too).
+
+        Wraps:
+            [`imblearn.pipeline.Pipeline`](https://imbalanced-learn.org/stable/references/generated/imblearn.pipeline.Pipeline.html)
+            from imbalanced-learn, which resamples only the rows that a model
+            learns from.
+
+        Args:
+            item: the dataset, to which a table of the results is added.
+            estimator: the model to tune.
+            x: training columns of the model.
+            y: training labels.
+            samplers: the samplers that were applied to the training rows.
+            space: parameters to search, by name.
+            **options: the other keyword arguments of `_search`.
+
+        Returns:
+            The best model, refitted to every training row.
+
+        """
+        # A pipeline hides that scikit-learn cannot score the model (every
+        # score would be missing), so this raises the error that it would.
+        importlib.import_module('sklearn.utils').get_tags(estimator)
+        clone = importlib.import_module('sklearn.base').clone
+        pipeline = utilities.import_tool('imblearn.pipeline.Pipeline')
+        real = item.real_train_rows
+        extras = self._extra_columns(item, estimator.get_params(deep = False))
+        features = [c for c in x.columns if c not in extras]
+        steps = [
+            (f's{i}', _FeatureSampler(sampler = tool, features = features))
+            for i, tool in enumerate(samplers)]
+        trial = dataclasses.replace(
+            item, synthetic = pd.Index([]), fitted = {}, tables = {})
+        found = self._search(
+            trial, pipeline([*steps, ('model', estimator)]),
+            x.loc[real], y.loc[real],
+            space = {f'model__{k}': v for k, v in space.items()}, **options)
+        name = f'{self.name}_search'
+        item.tables[name] = trial.tables[name].rename(
+            columns = lambda c: c.replace('param_model__', 'param_'))
+        best = found.named_steps['model'].get_params()
+        fitted = clone(estimator).set_params(**{k: best[k] for k in space})
+        return fitted.fit(x, y)
 
     def _search_optuna(
         self,
@@ -832,6 +918,72 @@ def search_folds(
         if cleaned:
             return cleaned
     return folds
+
+
+@dataclasses.dataclass(eq = False)
+class _FeatureSampler:
+    """A sampler for a pipeline that resamples only some of the columns.
+
+    The other columns (such as the groups of a mixed model) are not features,
+    so they are copied from the rows that the resampled rows copy, as
+    validators copy them. It follows the conventions of scikit-learn, so it
+    can be cloned and used in a pipeline of imbalanced-learn.
+
+    Args:
+        sampler: the sampler, with a `fit_resample` method.
+        features: the columns to resample.
+
+    """
+
+    sampler: Any
+    features: Sequence[Any]
+
+    """ Public Methods """
+
+    def fit_resample(
+        self,
+        x: pd.DataFrame,
+        y: pd.Series) -> tuple[pd.DataFrame, pd.Series]:
+        """Resamples rows with a copy of the sampler.
+
+        Args:
+            x: the columns of the rows.
+            y: the labels of the rows.
+
+        Returns:
+            The columns and the labels of the resampled rows.
+
+        """
+        # The validators import this module, so they are imported when used.
+        from ..validators._base import _resampled  # noqa: PLC0415
+        clone = importlib.import_module('sklearn.base').clone
+        return _resampled(clone(self.sampler), x, y, self.features)
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:  # noqa: ARG002
+        """Returns the parameters, as scikit-learn models do.
+
+        Args:
+            deep: not used. It is only here because scikit-learn passes it.
+
+        Returns:
+            The parameters.
+
+        """
+        return {'sampler': self.sampler, 'features': self.features}
+
+    def set_params(self, **parameters: Any) -> _FeatureSampler:
+        """Sets parameters, as scikit-learn models do.
+
+        Args:
+            **parameters: parameters and their new values.
+
+        Returns:
+            The sampler.
+
+        """
+        for key, value in parameters.items():
+            setattr(self, key, value)
+        return self
 
 
 """ Private Functions """

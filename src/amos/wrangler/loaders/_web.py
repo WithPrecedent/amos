@@ -15,9 +15,13 @@ Contents:
         downloaded.
     _CHUNK: bytes of a download that are written to its file at a time.
     _PARTIAL: added to the name of a file while it is being downloaded.
+    _ORIGIN: ends the name of the file that keeps a hash of the URL that a
+        file came from.
     _SCHEMES: schemes of the URLs that can be downloaded.
     _USER_AGENT: sent with each request, since some servers refuse requests
         without one.
+    _VERSION: ends the name of the file that says which version of a file a
+        download that stopped has part of.
 
 """
 
@@ -26,11 +30,13 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
+import hashlib
 import html.parser
 import http
 import logging
 import pathlib
 import urllib.parse
+import uuid
 import zipfile
 from collections.abc import Iterator
 from typing import Any
@@ -46,6 +52,11 @@ _CHUNK: int = 8 * 1024 * 1024
 # Added to the name of a file while it is being downloaded, so that a
 # download that stops is never mistaken for the whole file.
 _PARTIAL: str = '.part'
+# The ends of the names of the hidden files beside a download: one that keeps
+# a hash of the URL that the file came from, and one that keeps what the
+# server called the version of a file that has only partly arrived.
+_ORIGIN: str = '.origin'
+_VERSION: str = '.version'
 # Schemes of the URLs that can be downloaded.
 _SCHEMES: frozenset[str] = frozenset({'http', 'https'})
 # Sent with each request, since some servers refuse requests without one.
@@ -132,13 +143,18 @@ def download_file(
     timeout: float | None = None,
     session: Any = None,
     resume: bool = False,
-    required_member: str | None = None) -> pathlib.Path:
+    required_member: str | None = None,
+    same_source: bool = False) -> pathlib.Path:
     """Downloads a file, unless it was downloaded before.
 
     The file is written beside `path` (with ".part" added to its name) as it
     arrives, and is renamed to `path` once it is whole, so a download that
     stops is never mistaken for the data. Large files (even of many
     gigabytes) are written a piece at a time, so they need little memory.
+
+    A hidden file beside `path` (its name with "." before it and ".origin"
+    after it) keeps a hash of `url`, to tell whether the file at `path` came
+    from the same address.
 
     Args:
         url: the address of the file (http or https).
@@ -153,20 +169,30 @@ def download_file(
             Defaults to `None`, in which case `open_session` makes one.
         resume: whether to continue a download that stopped (whose ".part"
             file is still there) instead of starting over, if the server
-            sends parts of files. A download that fails keeps its ".part"
-            file. Defaults to `False`, in which case a download that fails
-            leaves no file behind.
+            sends parts of files and the file has not changed since (which it
+            says with an "ETag" or "Last-Modified" header: without one, the
+            download starts over). A download that stops keeps its ".part"
+            file, which two downloads at once must not share. Defaults to
+            `False`, in which case a download that fails leaves no file
+            behind.
         required_member: a pattern (with "*" and "?", as in `fnmatch`) that
             the name of a file in the downloaded zip archive must match
             before the archive is saved, such as "*caseCentered*.csv" to be
             sure that a link led to the right file. Defaults to `None`, in
             which case the download is not checked.
+        same_source: whether to raise an error (rather than log a warning) if
+            the file at `path` was downloaded from another URL. Loaders do if
+            they named the file from its URL, since files of two sites can
+            have the same name. Defaults to `False`, since the caller chose
+            `path`, and the address of a file can change (such as one that
+            is signed anew each day).
 
     Raises:
         OSError: if the download stopped before the whole file arrived.
         ValueError: if the scheme of `url` is not http or https, or the
             download is not a zip archive with a file that matches
-            `required_member`.
+            `required_member`, or (with `same_source`) the file at `path`
+            came from another URL.
         requests.HTTPError: if the server refuses the request (or whatever
             the `raise_for_status` method of `session`'s responses raises).
 
@@ -175,48 +201,79 @@ def download_file(
 
     """
     path = pathlib.Path(path).expanduser()
+    origin = path.with_name(f'.{path.name}{_ORIGIN}')
+    source = hashlib.sha256(url.encode('utf-8')).hexdigest()
     if path.is_file() and not refresh:
+        if origin.is_file() and origin.read_text(encoding = 'utf-8') != source:
+            message = (
+                f'{path} was downloaded from another URL than '
+                f'{_redacted(url)}: set "file_name" to keep both, or '
+                f'"refresh" to replace it')
+            if same_source:
+                raise ValueError(message)
+            logger.warning(message)
         return path
     _check_scheme(url)
     path.parent.mkdir(parents = True, exist_ok = True)
-    partial = path.with_name(f'{path.name}{_PARTIAL}')
-    start = partial.stat().st_size if resume and partial.is_file() else 0
-    headers = {'Range': f'bytes={start}-'} if start else {}
+    # Only a download that can be resumed has a name that another can share.
+    unique = '' if resume else f'.{uuid.uuid4().hex}'
+    partial = path.with_name(f'{path.name}{unique}{_PARTIAL}')
+    # What the server called the version of the file that `partial` holds.
+    version = path.with_name(f'.{path.name}{_VERSION}')
+    start = (
+        partial.stat().st_size
+        if resume and partial.is_file() and version.is_file() else 0)
+    # Offsets count the bytes of the file, not of a compressed copy of it.
+    headers = {'Accept-Encoding': 'identity'}
+    if start:
+        headers['Range'] = f'bytes={start}-'
+        headers['If-Range'] = version.read_text(encoding = 'utf-8')
     seconds = options._DOWNLOAD_TIMEOUT if timeout is None else timeout
     with _managed_session(session) as active:
         response = active.get(
             url, headers = headers, stream = True, timeout = seconds)
-        if (
-            start
-            and getattr(response, 'status_code', None)
-            == http.HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE):
+        status = getattr(response, 'status_code', http.HTTPStatus.OK)
+        refused = (
+            bool(start)
+            and status == http.HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+        # There is nothing left to send if all of the file had arrived.
+        whole = refused and (
+            _header(response, 'Content-Range') == f'bytes */{start}')
+        if refused and not whole:
             _close(response)
             partial.unlink(missing_ok = True)
             start = 0
             response = active.get(
-                url, headers = {}, stream = True, timeout = seconds)
+                url,
+                headers = {'Accept-Encoding': 'identity'},
+                stream = True,
+                timeout = seconds)
+            status = getattr(response, 'status_code', http.HTTPStatus.OK)
         try:
-            response.raise_for_status()
-            final_url = getattr(response, 'url', None)
-            if isinstance(final_url, str) and final_url:
-                _check_scheme(final_url)
-            # A server that does not send parts of files sends the whole file.
-            partly = bool(start) and getattr(
-                response, 'status_code', http.HTTPStatus.OK) == (
-                http.HTTPStatus.PARTIAL_CONTENT)
-            expected = _length(response)
-            written = _write(response, partial, append = partly)
-            _check_length(written, expected, url, resume = resume)
+            if not whole:
+                response.raise_for_status()
+                final_url = getattr(response, 'url', None)
+                if isinstance(final_url, str) and final_url:
+                    _check_scheme(final_url)
+                # A server that does not send parts of files, or whose file
+                # has changed, sends the whole file.
+                partly = bool(start) and (
+                    status == http.HTTPStatus.PARTIAL_CONTENT)
+                if resume and not partly:
+                    _save_version(response, version)
+                expected = _length(response)
+                written = _write(response, partial, append = partly)
+                _check_length(written, expected, url, resume = resume)
             if required_member is not None:
-                try:
-                    _check_member(partial, required_member, url)
-                except ValueError:
-                    partial.unlink(missing_ok = True)
-                    raise
+                _check_member(partial, required_member, url)
             partial.replace(path)
-        except BaseException:
-            if not resume:
+            origin.write_text(source, encoding = 'utf-8')
+            version.unlink(missing_ok = True)
+        except BaseException as error:
+            # A whole file that is the wrong one cannot be resumed.
+            if not resume or isinstance(error, ValueError):
                 partial.unlink(missing_ok = True)
+                version.unlink(missing_ok = True)
             raise
         finally:
             _close(response)
@@ -291,7 +348,8 @@ def download_linked_file(
             timeout = timeout,
             session = active,
             resume = resume,
-            required_member = required_member)
+            required_member = required_member,
+            same_source = not file_name)
         # Each address but the last is tried in turn, and the last one's error
         # (if every one fails) is the one raised.
         for address in addresses[:-1]:
@@ -497,6 +555,21 @@ def _close(response: Any) -> None:
         close()
 
 
+def _header(response: Any, name: str) -> str:
+    """Returns a header of a response.
+
+    Args:
+        response: a response from a session.
+        name: name of the header.
+
+    Returns:
+        Its value, or an empty `str` if the response does not have it.
+
+    """
+    headers = getattr(response, 'headers', None) or {}
+    return str(headers.get(name) or '')
+
+
 def _length(response: Any) -> int | None:
     """Returns the number of bytes that a response says it sends.
 
@@ -544,6 +617,51 @@ def _name_of(url: str) -> str:
             f'(such as "data.csv")')
         raise ValueError(message)
     return name
+
+
+def _redacted(url: str) -> str:
+    """Returns a URL without the parts that can hold a password or token.
+
+    Args:
+        url: a URL, or any other source of data.
+
+    Returns:
+        The URL without a user name and password, and with "<redacted>" in
+            place of its query, or `url` itself if it is not an http or https
+            URL.
+
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in _SCHEMES:
+        return url
+    return urllib.parse.urlunsplit((
+        parts.scheme,
+        parts.netloc.rpartition('@')[2],
+        parts.path,
+        '<redacted>' if parts.query else '',
+        ''))
+
+
+def _save_version(response: Any, path: pathlib.Path) -> None:
+    """Keeps what a server calls the version of a file that it sends.
+
+    Sent back as "If-Range", it makes the server send the rest of the file
+    only if the file has not changed, and otherwise all of it.
+
+    Args:
+        response: a response from a session.
+        path: the file to write it to, which is removed if the server does
+            not name the version.
+
+    """
+    tag = _header(response, 'ETag')
+    # A weak tag does not promise that the bytes are the same.
+    strong = '' if tag.startswith('W/') else tag
+    version = strong or _header(response, 'Last-Modified')
+    if version:
+        path.write_text(version, encoding = 'utf-8')
+    else:
+        path.unlink(missing_ok = True)
 
 
 def _write(response: Any, path: pathlib.Path, *, append: bool) -> int:

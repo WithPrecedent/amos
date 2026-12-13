@@ -791,11 +791,18 @@ class Dataset:
     def train_rows(self) -> pd.Index:
         """Returns the index labels of the training rows.
 
+        Raises:
+            ValueError: if the data has not been split, and rows repeat an
+                index label, so that their labels do not say which is which.
+
         Returns:
             The training rows, or every row if the data has not been split.
 
         """
-        return self.data.index if self.train is None else self.train
+        if self.train is not None:
+            return self.train
+        _require_unique_index(self.data)
+        return self.data.index
 
     @property
     def x(self) -> pd.DataFrame:
@@ -830,6 +837,36 @@ class Dataset:
         return labels
 
     """ Public Methods """
+
+    def forget_model(self) -> None:
+        """Removes the results that describe the model, before it is replaced.
+
+        A model is fitted to the dataset in place, so results of the model
+        before it would otherwise be taken for those of the new one: its
+        metrics (such as "cv_accuracy", which a `regression_table` uses if it
+        is there) and the tables and explanations of its evaluators (which
+        plots draw instead of making new ones). Nothing else is removed, such
+        as the tables of describers and inferers, the figures, and the
+        tools that other techniques fitted. If there is no model yet, nothing
+        is removed.
+
+        """
+        if self.model is None:
+            return
+        self.metrics = {}
+        # A plot of SHAP values keeps the explanation without an evaluator.
+        names = {'shap_importance'}
+        for entry in self.history:
+            name = str(entry.get('technique'))
+            try:
+                kind = chrisjen.library.borrow(name)
+            except (KeyError, ValueError):
+                continue
+            if getattr(kind, 'describes_model', False):
+                names.add(name)
+        for name in names:
+            self.tables.pop(name, None)
+            self.fitted.pop(name, None)
 
     def infer_task(self) -> str:
         """Returns the task implied by the type of the label.
@@ -993,9 +1030,11 @@ class Dataset:
             test: index labels of the test rows.
 
         Raises:
-            ValueError: if a row is in both sets or a label is not in the data.
+            ValueError: if a row is in both sets, a label is not in the data,
+                or rows of the data repeat an index label.
 
         """
+        _require_unique_index(self.data)
         training, testing = pd.Index(train), pd.Index(test)
         if len(training.intersection(testing)) > 0:
             message = 'a row cannot be in both the training and test sets'
@@ -1423,6 +1462,8 @@ class Operation(chrisjen.Technique, abc.ABC):
         built = utilities.import_tool(source)
         parameters = self._prepare(item, dict(parameters))
         accepted = utilities.accepted_parameters(built, parameters)
+        utilities.warn_of_misspellings(
+            built, parameters, {**accepted, **(known or {})}, self.name)
         if (
             item.seed is not None
             and 'random_state' not in accepted
@@ -1747,6 +1788,28 @@ def _made_up(
     first = np.zeros(count, dtype = bool)
     first[np.unique(positions, return_index = True)[1]] = True
     return ~(real & first)
+
+
+def _require_unique_index(data: pd.DataFrame) -> None:
+    """Raises an error if rows of the data repeat an index label.
+
+    Rows are found by their labels once they are divided into training and
+    test rows, so a label that two rows share would find both of them each
+    time.
+
+    Args:
+        data: the data.
+
+    Raises:
+        ValueError: if an index label is repeated.
+
+    """
+    if not data.index.is_unique:
+        message = (
+            f'{int(data.index.duplicated().sum())} rows repeat the index label '
+            f'of another row, and amos finds rows by their labels: use '
+            f'data.reset_index(drop = True) first')
+        raise ValueError(message)
 
 
 def _validate_use_gpu(value: Any) -> bool:

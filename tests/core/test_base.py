@@ -333,3 +333,33 @@ def test_any_other_error_of_a_technique_in_a_workflow_is_raised() -> None:
 
 def test_an_incompatible_technique_error_is_a_value_error() -> None:
     assert issubclass(amos.IncompatibleTechniqueError, ValueError)
+
+
+def test_rows_that_share_a_label_are_not_multiplied() -> None:
+    data = pd.DataFrame({'x': range(4), 'y': [0, 1] * 2}, index = [0, 1] * 2)
+    dataset = amos.Dataset(data, label = 'y')
+    with pytest.raises(ValueError, match = 'reset_index'):
+        dataset.x_train  # noqa: B018
+    with pytest.raises(ValueError, match = 'reset_index'):
+        dataset.split([0], [1])
+
+
+def test_a_new_model_replaces_the_results_of_the_last_one() -> None:
+    dataset = amos.Dataset(make_numeric(), label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.describers.Summarize().apply(dataset)
+    amos.models.DecisionTree().apply(dataset)
+    amos.evaluators.FeatureImportance().apply(dataset)
+    amos.evaluators.Confusion(name = 'confusion').apply(dataset)
+    amos.validators.StratifiedKFold().apply(dataset)
+    amos.scalers.Standard().apply(dataset)
+    assert 'cv_accuracy' in dataset.metrics
+    dataset.fitted['shap_importance'] = 'an explanation of the tree'
+    amos.models.Logit().apply(dataset)
+    assert dataset.metrics == {}
+    assert 'feature_importance' not in dataset.tables
+    assert 'confusion' not in dataset.tables
+    assert 'shap_importance' not in dataset.fitted
+    # What does not describe the model is kept.
+    assert 'summarize' in dataset.tables
+    assert 'standard' in dataset.fitted

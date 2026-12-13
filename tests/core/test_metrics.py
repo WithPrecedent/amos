@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import sklearn.metrics
 from conftest import SEED, make_mixed, make_numeric, techniques
@@ -133,3 +134,38 @@ def test_metrics_are_not_steps() -> None:
         'critic': {'techniques': 'roc_auc'}}
     with pytest.raises(TypeError, match = 'is a metric, not a technique'):
         amos.Project.create(settings, item = make_numeric())
+
+
+def test_concordance_compares_each_pair() -> None:
+    rng = np.random.default_rng(SEED)
+    for _ in range(50):
+        rows = int(rng.integers(10, 60))
+        times = rng.integers(0, 12, rows).astype(float)
+        scores = rng.integers(0, 9, rows).astype(float)
+        happened = rng.random(rows) < 0.7
+        happened[times.argmin()] = True
+        pairs = correct = 0.0
+        for row in np.flatnonzero(happened):
+            later = (times > times[row]) | (
+                (times == times[row]) & ~happened)
+            pairs += later.sum()
+            correct += (scores[later] > scores[row]).sum()
+            correct += (scores[later] == scores[row]).sum() / 2
+        assert metrics.concordance_index(
+            times, scores, happened) == pytest.approx(correct / pairs)
+
+
+def test_a_cross_validated_score_ranks_a_model() -> None:
+    dataset = amos.Dataset(
+        make_numeric(), label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.models.Logit().apply(dataset)
+    accuracy = metrics.Accuracy()
+    assert accuracy.score(dataset) == accuracy.measure(dataset)
+    dataset.metrics.update(cv_accuracy = 0.25, cv_log_loss = 0.75)
+    assert accuracy.score(dataset) == 0.25
+    assert metrics.LogLoss().score(dataset) == -0.75
+    # A metric with its own parameters is not the one of the folds.
+    adjusted = metrics.BalancedAccuracy(parameters = {'adjusted': True})
+    dataset.metrics['cv_balanced_accuracy'] = 0.25
+    assert adjusted.score(dataset) == adjusted.measure(dataset)

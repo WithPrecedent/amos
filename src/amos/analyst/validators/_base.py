@@ -54,6 +54,9 @@ class Validator(base.Operation, abc.ABC):
     # too small to score alone. Otherwise, the scores of the folds are
     # averaged.
     pools: ClassVar[bool] = False
+    # Whether the folds depend on the order of the rows (as those of a time
+    # series do), so that the dataset's `order` is used by default.
+    ordered: ClassVar[bool] = False
 
     """ Public Methods """
 
@@ -76,7 +79,8 @@ class Validator(base.Operation, abc.ABC):
                 `None`, in which case the dataset's first group is used.
             order: name of the column to order the rows by (such as a date)
                 before they are divided. Defaults to `None`, which uses the
-                current order of the rows.
+                current order of the rows (or, for `time_series_split`, the
+                dataset's `order` if it has one).
             n_jobs: how many folds to fit at once, each in its own process
                 (-1 for one for each processor). Each process holds a copy
                 of the training rows and of its model, so more use more
@@ -94,6 +98,8 @@ class Validator(base.Operation, abc.ABC):
         """
         model = self._check(item)
         rows = item.real_train_rows
+        if order is None and self.ordered:
+            order = next(iter(item._order_column()), None)
         if order is not None:
             rows = item.data.loc[rows].sort_values(order, kind = 'stable').index
         x = item.data.loc[rows, _columns(model, item)]

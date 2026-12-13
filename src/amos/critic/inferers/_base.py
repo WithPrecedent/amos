@@ -515,7 +515,7 @@ def _numbers(values: pd.Series) -> pd.Series:
     Returns:
         The column as floats. A column with two values that are not numbers
             becomes 1 for the last value (in sorted order) and 0 for the
-            other.
+            other. A missing value stays missing.
 
     """
     if (
@@ -547,7 +547,8 @@ def _prepare(
 
     Raises:
         KeyError: if a column is not in the data.
-        ValueError: if a control is not a number or boolean.
+        ValueError: if a control is not a number or boolean, or the label is
+            not numbers and does not have two values.
 
     Returns:
         The data (as numbers, see `_numbers`), the name of the label, and the
@@ -569,6 +570,7 @@ def _prepare(
             f'remove them first'
         )
         raise ValueError(message)
+    _require_two_levels(item.y, technique)
     frame = item.data[controls].astype(float)
     frame[label] = _numbers(item.y)
     for column in columns:
@@ -620,6 +622,53 @@ def _require_treatment(treatment: str | None, technique: str) -> str:
         message = f'{technique!r} needs the name of a "treatment" column'
         raise ValueError(message)
     return treatment
+
+
+def _require_complete(values: pd.Series, technique: str) -> None:
+    """Raises an error if a treatment has missing values.
+
+    Args:
+        values: the treatment.
+        technique: name of the technique, for the message.
+
+    Raises:
+        ValueError: if a value is missing, since it is not known whether the
+            row was treated.
+
+    """
+    missing = int(values.isna().sum())
+    if missing:
+        message = (
+            f'{missing} rows have no value of the treatment {values.name!r}, '
+            f'so {technique!r} cannot tell whether they were treated: remove '
+            f'them first (with drop_missing)')
+        raise ValueError(message)
+
+
+def _require_two_levels(values: pd.Series, technique: str) -> None:
+    """Raises an error if a column that is not numbers cannot be numbered.
+
+    `_numbers` makes such a column 1 for one value and 0 for any other, which
+    is only right if it has two values.
+
+    Args:
+        values: a column.
+        technique: name of the technique, for the message.
+
+    Raises:
+        ValueError: if the column is not numbers and does not have two
+            values.
+
+    """
+    if pd.api.types.is_numeric_dtype(values.dtype):
+        return
+    found = _levels(values)
+    if len(found) != 2:  # noqa: PLR2004
+        message = (
+            f'{technique!r} can only use a column that is not numbers if it '
+            f'has two values, but {values.name!r} has {len(found)} (such as '
+            f'{found[:5]}): make it numbers first')
+        raise ValueError(message)
 
 
 def _require_values(values: pd.Series, count: int, technique: str) -> None:

@@ -2131,8 +2131,10 @@ def _profile_counts(
             found.dispersion = float(fit.pearson_chi2 / fit.df_resid)
             means = np.asarray(fit.fittedvalues, dtype = float)
         # A regression that does not converge leaves the simpler estimate.
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception as error:  # noqa: BLE001
+            base.logger.warning(
+                f'the dispersion of the label was estimated without its '
+                f'features, since a Poisson model failed: {error}')
     expected = float(np.mean(np.exp(-means)))
     observed = float(np.mean(labels == 0))
     found.excess_zeros = observed - expected > _ZEROS

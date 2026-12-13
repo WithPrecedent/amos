@@ -353,3 +353,34 @@ def test_only_a_validator_that_does_not_pool_its_folds_collects_garbage(
     amos.validators.LeaveOneRowOut().apply(
         _grouped(), metrics = ['accuracy'])
     assert not calls
+
+
+def test_time_series_split_uses_the_order_of_the_dataset() -> None:
+    data = make_regression()
+    data['day'] = np.random.default_rng(SEED).permutation(len(data))
+    named = amos.Dataset(data.copy(), label = 'target', seed = SEED)
+    named.data = named.data.drop(columns = 'day')
+    ordered = amos.Dataset(
+        data.copy(), label = 'target', seed = SEED, order = 'day')
+    sorted_data = data.sort_values('day').drop(columns = 'day')
+    expected = amos.Dataset(sorted_data, label = 'target', seed = SEED)
+    tables = []
+    for dataset in (ordered, expected):
+        amos.models.Linear().apply(dataset)
+        amos.validators.TimeSeriesSplit().apply(dataset)
+        tables.append(dataset.tables['time_series_split'])
+    pd.testing.assert_frame_equal(tables[0], tables[1])
+
+
+def test_groups_of_whole_numbers_are_validated_after_a_sampler() -> None:
+    requires('imblearn')
+    requires('statsmodels')
+    data = make_numeric(rows = 300, weights = [0.8])
+    data['judge'] = np.arange(len(data)) % 7
+    dataset = amos.Dataset(
+        data, label = 'target', seed = SEED, groups = ['judge'])
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.RandomOver().apply(dataset)
+    amos.models.GEE().apply(dataset)
+    amos.validators.StratifiedKFold().apply(dataset)
+    assert 0 < dataset.metrics['cv_accuracy'] <= 1

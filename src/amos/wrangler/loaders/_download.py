@@ -141,7 +141,8 @@ class Download(Loader):
                 timeout = timeout,
                 session = session,
                 resume = resume,
-                required_member = required_member)
+                required_member = required_member,
+                same_source = file_name is None)
         return self.read(path, allow_unsafe = allow_unsafe, **kwargs)
 
     """ Private Methods """

@@ -219,13 +219,14 @@ downloads are saved in the input folder.
 | Loader | Source | Other parameters |
 | --- | --- | --- |
 | `load_file` | The path of a data file. | |
-| `load_files` | A folder, a pattern of paths (such as "reports/*.txt"), or a list of paths. Files of tables add their rows, and files of text add a row each, with the text in a "text" column. Every row names its file in a "file" column. | `pattern` (of the names of a folder's files, such as "*.txt"), `recursive` (whether to look in subfolders), `file_column`, `text_column`, `limit` (most files), and `workers` (threads that read at once) |
+| `load_files` | A folder, a pattern of paths (such as "reports/*.txt"), or a list of paths. Files of tables add their rows, and files of text add a row each, with the text in a "text" column. Every row names its file in a "file" column. | `pattern` (of the names of a folder's files, such as "*.txt"), `recursive` (whether to look in subfolders), `file_column`, `text_column`, `limit` (most files), `workers` (threads that read at once), and `allow_unsafe` (see below) |
 | `download` | The URL of a file (http or https), or of a web page that links to it (with `link`), or the name (such as "credit-g") or id (such as 31) of an [OpenML](https://www.openml.org) dataset. Both are saved in the input folder and only downloaded again if they are missing. An OpenML dataset's default target is the label unless "label" is set. | For a URL, `file_name` (what to save it as), `refresh` (to download it again), `timeout` (in seconds), `link` (the words of the link on the page at the URL that leads to the file), `required_member` (a pattern that a file in a downloaded zip archive must match), `resume` (to continue a download that stopped), `session` (such as a `requests.Session`), and `allow_unsafe` (to load a downloaded pickle or joblib file, which can run code). For OpenML, `version`, `target_column`, and the other parameters of `sklearn.datasets.fetch_openml` |
 | `load_chunks` | The path or URL of a CSV file too large to load at once (which may be compressed, such as "opinions.csv.bz2"). A URL's file is downloaded to the input folder first, unless `stream` is true. | `columns`, `keep` (the values to keep of some columns), `where` (an expression that rows must match), the dialect of the file (such as `delimiter` and `escape_char`), `block_size`, `processes`, `limit` (most rows), and the parameters of `download` for a URL (see "Reading huge CSV files" below) |
 
 Every loader takes a `source`, and the `label`, `task`, and `groups` of the
 data, which default to those in the "general" section. The dataset's history
-records the source. This project loads a file from its input folder:
+records the source (without any password or query of a URL, which can hold a
+token). This project loads a file from its input folder:
 
 <!-- file: data/customers.csv -->
 ```csv
@@ -268,10 +269,11 @@ name does not say what it is, and `member` to load one file from a zip
 archive, which is extracted to a folder named for the archive. Other
 parameters, such as `sep`, go to the `pandas` reader if it accepts them.
 Unlike the clerk's own defaults (which suit quick tests), loaders read every
-row and read text as UTF-8, as `pandas` does. Loading a pickle or joblib file
-can run any code that the file holds, so `download` refuses to load one unless
-`allow_unsafe` is true. Local files (such as the checkpoints that `save_data`
-writes) load as before.
+row and read text as UTF-8, as `pandas` does. Loading a pickle, joblib, or hdf
+file can run any code that the file holds, so `download` and `load_files` (which
+may find files that you did not mean to load) refuse to load one unless
+`allow_unsafe` is true. `load_file` loads a local file that you name (such as a
+checkpoint that `save_data` writes) as before.
 
 A file online is named the same way, and is downloaded the first time the
 project runs:
@@ -361,8 +363,9 @@ print(project.result.data.to_dict("list"))
 ```
 
 A file online is downloaded to the input folder the first time (and a
-download that stops is resumed the next time), unless `stream` is true, in
-which case it is read as it arrives and not saved. `limit` stops reading once
+download that stops is resumed the next time, if the server can tell that the
+file has not changed), unless `stream` is true, in which case it is read as it
+arrives and not saved. `limit` stops reading once
 that many rows are kept, which is quick for trying out a workflow.
 
 Outside of a project, `amos.loaders.read_chunks` yields the kept rows of each
@@ -392,7 +395,7 @@ a `requests.Session` that names `amos` to the server.
 
 | Function | Does |
 | --- | --- |
-| `download_file(url, path)` | Downloads a file unless `path` has it (or `refresh` is true), a piece at a time, so that a download that stops leaves no file behind (or, with `resume`, is continued the next time). `required_member` is a pattern (such as `"*caseCentered*"`) that a file in a downloaded zip archive must match before the archive is saved. |
+| `download_file(url, path)` | Downloads a file unless `path` has it (or `refresh` is true), a piece at a time, so that a download that stops leaves no file behind (or, with `resume`, is continued the next time, if the server says with an "ETag" or "Last-Modified" header that the file has not changed). If the file at `path` came from another URL, a warning says so (or, with `same_source`, an error). `required_member` is a pattern (such as `"*caseCentered*"`) that a file in a downloaded zip archive must match before the archive is saved. |
 | `page_links(url)` | Returns the full address and the words of each link on a web page. |
 | `find_links(url, words)` | Returns the addresses of the links on a page with those words (without regard to case or spacing). |
 | `download_linked_file(url, link, folder)` | Downloads the file that the link with the words `link` leads to. If several links have those words, each is tried until one leads to an archive that has `required_member`. |
@@ -705,7 +708,10 @@ condition (and the `query`, if there is one). In the conditions and in the
 expressions of `derive_columns`, a word that is not a column is a value, so
 text needs no quotes: "offender_race == B" is "offender_race == 'B'". If a
 word is both a column and a value of the column it is compared to, it raises
-an error; put the value in quotes or the column in backticks.
+an error; put the value in quotes or the column in backticks. In a condition, a
+value of several words (or a date) needs no quotes either ("state = New York",
+"state = in [New York, Ohio]", or "filed = >= 2001-12-31"), but in a `query` or
+an expression it does.
 
 The label can be a column that the wrangler makes. Until a technique makes
 it, the label is pending: the dataset keeps its name, and its task is
@@ -1234,9 +1240,10 @@ Every model accepts these parameters:
 | `search` | "grid", "random", or "optuna". Without it, lists are passed to the model as they are. |
 | `cv` | Number of cross-validation folds. Defaults to 5. If the dataset has groups, each fold keeps the rows of every group of its first group column together. |
 | `n_iter` | Number of combinations to try in a random or Optuna search. Defaults to 10. |
-| `scoring` | The scikit-learn scorer to compare with, such as "roc_auc", or the name of an `amos` metric, such as "rmse", "matthews", or "concordance". Defaults to "matthews_corrcoef" (the Matthews correlation coefficient) for a classifier and "r2" for a regression. |
+| `scoring` | The scikit-learn scorer to compare with, such as "roc_auc", or the name of an `amos` metric, such as "rmse", "matthews", or "concordance". Defaults to "matthews_corrcoef" (the Matthews correlation coefficient) for a classifier and "r2" for a regression. `cox` uses its concordance index, which takes account of censored rows. |
 
-With a search, every parameter given as a list is searched. In a random or
+With a search, every parameter given as a list is searched, except those that
+name columns (such as the "fixed_effects" of `fixest`). In a random or
 Optuna search, a list of two numbers is a range (whole numbers are drawn from
 it, inclusive; other numbers are drawn from between them). An Optuna search
 chooses each combination to try from the results of the ones before, so it
@@ -2293,7 +2300,15 @@ print(result.tables["models_comparison"].shape)
 `scores` has the score of each combination, `results` the dataset that each
 made, and `winner` the label of the best. The criterion of an experiment can be
 a metric for which lower is better (such as `log_loss`). It is negated to rank
-the combinations, but the table shows its real value. The winning dataset also
+the combinations, but the table shows its real value.
+
+The best of many combinations on the test rows is partly the luckiest, so its
+score on those rows is too high. To avoid that, make a validator the last step
+(see "Cross-validation" below). If it scores the criterion, the combinations
+are ranked by the mean score of their folds ("cv_{metric}"), and the winner's
+score on the test rows is a fair one.
+
+The winning dataset also
 keeps a `Branch` for every combination in its `branches`: the technique used at
 each step, its score, and its predictions, which is what a scorecard compares.
 
@@ -2389,7 +2404,9 @@ catalog](catalog.md#validators-analyst)), fits a new copy of the model to the
 rest of the training rows for each fold, and scores the copy on the fold. The
 scores of each fold are a table, stored under the validator's name, and their
 means are stored in `metrics` as "cv_{metric}". A scorecard and an
-experiment's comparison table show them beside the scores on the test rows:
+experiment's comparison table show them beside the scores on the test rows, and
+an experiment whose criterion is one of the metrics ranks its combinations by
+them:
 
 ```ini
 [analyst]
@@ -2410,7 +2427,7 @@ number of folds, and `n_repeats` for `repeated_k_fold`), and:
 | --- | --- |
 | `metrics` | The metrics to score each fold with. Defaults to the metrics of a scorecard for the task. |
 | `groups` | For `group_k_fold` and the other validators of groups, the column that identifies each row's group. Defaults to the dataset's first group. |
-| `order` | A column (such as a date) to order the rows by before they are divided, for `time_series_split`. |
+| `order` | A column (such as a date) to order the rows by before they are divided. Defaults to the dataset's `order` for `time_series_split`. |
 | `shuffle` | Whether to shuffle the rows (with the dataset's seed) before dividing them, for a splitter that can. Defaults to `True`. |
 
 ```python
@@ -2442,7 +2459,8 @@ scored together, and its table has the prediction of each row.
 
 The `scorecard` is the critic's summary of an analysis. It has one row for
 each branch of the most recent experiment (each combination of techniques),
-ranked by the experiment's criterion:
+ranked by the experiment's criterion (on the folds of a validator, if the
+branches have one, and otherwise on the test rows):
 
 | Column | Meaning |
 | --- | --- |
@@ -2656,7 +2674,12 @@ alone, and takes a `folder`, a `file_name` (without its extension), and a
 | `ValueError: '...' changes the rows of the data, so it must come before the data is split` | A shaper came after a splitter. Reshape the data in the wrangler. |
 | `KeyError: the reshaped data has no columns [...], which are the label or groups` | A shaper left the data without its label or a group. Set the shaper's "label" or "groups" to those of the reshaped data. |
 | `ValueError: the dataset has no label` | A technique needs a label. Set "label" in the "general" section or pass it to `Dataset`. |
-| `ValueError: refusing to deserialize 'pickle' file ... without allow_unsafe = True` | `download` was given a pickle or joblib file, which can run code when it is loaded. Set "allow_unsafe" to true only if you trust the file's source. |
+| `ValueError: ... rows repeat the index label of another row` | The rows are split, or a model is fitted, and rows share a label in the index of the data (as after `pandas.concat`). Use `data.reset_index(drop = True)` first. |
+| `ValueError: ... was downloaded from another URL than ...` | The input folder has a file of the same name from another address. Set "file_name" to keep both, or "refresh" to true to replace it. |
+| `ValueError: ... uses "@" or a private attribute` | A query or expression names a variable of Python. Use only columns and values. |
+| `ValueError: ... is more than one word: put the whole value in quotes` | A `query` or an expression compares a column to a value of several words. Put it in quotes, as in "state == 'New York'". |
+| `ValueError: ... rows have no value of the treatment ...` | An inferer cannot tell whether those rows were treated. Remove them (with `drop_missing`) first. |
+| `ValueError: refusing to deserialize 'pickle' file ... without allow_unsafe = True` | `download` or `load_files` was given a pickle, joblib, or hdf file, which can run code when it is loaded. Set "allow_unsafe" to true only if you trust the file's source. |
 | `ValueError: the data has not been split` | A technique asked for the test rows before a splitter was applied. |
 | `ValueError: '...' cannot use the dates or text in [...]` | A model was given text or dates. Encode them (with an encoder such as `one_hot`) or remove them (with `drop_columns`) first. |
 | `ValueError: '...' can classify, but the label is set to regress` | The model does only one task. Choose another model or set "task". |

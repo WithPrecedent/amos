@@ -109,7 +109,7 @@ class KeepColumns(Cleaner):
         return data[kept]
 
     def apply(self, item: base.Dataset, **kwargs: Any) -> base.Dataset:
-        """Keeps the chosen columns of `item`, its label, and its groups.
+        """Keeps the chosen columns of `item`, its label, groups, and order.
 
         Args:
             item: the dataset to clean.
@@ -119,8 +119,9 @@ class KeepColumns(Cleaner):
             The cleaned dataset.
 
         """
+        kept = [*item.groups, *item._order_column()]
         return super().apply(
-            item, **{'label': item.label, 'groups': item.groups, **kwargs})
+            item, **{'label': item.label, 'groups': kept, **kwargs})
 
 
 @dataclasses.dataclass

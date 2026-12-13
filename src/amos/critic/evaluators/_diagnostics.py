@@ -371,6 +371,7 @@ class FactorAnalysis(Evaluator):
     """
 
     visual: ClassVar[str] = 'loadings_heatmap'
+    describes_model: ClassVar[bool] = False
 
     def evaluate(
         self,
@@ -557,6 +558,7 @@ class PCA(Evaluator):
     """
 
     visual: ClassVar[str] = 'scree_plot'
+    describes_model: ClassVar[bool] = False
 
     def evaluate(
         self,

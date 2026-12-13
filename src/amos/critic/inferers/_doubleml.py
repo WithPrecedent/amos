@@ -40,7 +40,9 @@ from ._base import (
     _levels,
     _listed,
     _prepare,
+    _require_complete,
     _require_treatment,
+    _require_two_levels,
     _require_values,
     _seeded,
     _task,
@@ -97,6 +99,11 @@ class Doubleml(Inferer, abc.ABC):
     # Whether amos draws the folds from the rows (rather than DoubleML drawing
     # them, from the units of a panel or with folds within each fold).
     row_folds: ClassVar[bool] = True
+    # Whether the treatment can have more than two values that are not
+    # numbers, which the technique numbers itself.
+    multivalued: ClassVar[bool] = False
+    # Whether a row without a value of the treatment was never treated.
+    untreated_missing: ClassVar[bool] = False
 
     def infer(
         self,
@@ -136,6 +143,7 @@ class Doubleml(Inferer, abc.ABC):
         if missing:
             message = f'{self.name!r} needs the name of a {missing[0]!r} column'
             raise ValueError(message)
+        self._check_columns(item, treatment, named)
         frame, label, controls = _prepare(
             item, [treatment, *named.values()], self.name)
         learners = _Learners.create(
@@ -181,6 +189,36 @@ class Doubleml(Inferer, abc.ABC):
 
         """
         return setup.frame
+
+    def _check_columns(
+        self,
+        item: base.Dataset,
+        treatment: str,
+        named: dict[str, str]) -> None:
+        """Checks that the treatment and the named columns can be numbered.
+
+        A column that is not in the data is left for `_prepare` to report.
+
+        Args:
+            item: the dataset.
+            treatment: name of the treatment column.
+            named: the column of each other role, by the name of the role. A
+                unit can be of any type, since each is only told apart.
+
+        Raises:
+            ValueError: if a value of the treatment is missing (and that does
+                not mean that its row was never treated), or a column that is
+                not numbers does not have two values.
+
+        """
+        columns = [c for role, c in named.items() if role != 'unit']
+        if not self.multivalued:
+            columns.append(treatment)
+        for column in columns:
+            if column in item.data.columns:
+                _require_two_levels(item.data[column], self.name)
+        if not self.untreated_missing and treatment in item.data.columns:
+            _require_complete(item.data[treatment], self.name)
 
     def _data_options(
         self,
@@ -276,6 +314,7 @@ class DifferenceInDifferences(Doubleml):
     assumptions: ClassVar[tuple[str, ...]] = ('parallel_trends', 'overlap')
 
     contents: Any = 'doubleml.did.DoubleMLDIDMulti'
+    untreated_missing: ClassVar[bool] = True
     data: ClassVar[str] = 'doubleml.DoubleMLPanelData'
     roles: ClassVar[dict[str, str]] = {'time': 't_col', 'unit': 'id_col'}
     required: ClassVar[tuple[str, ...]] = ('time',)
@@ -707,6 +746,7 @@ class PotentialOutcomes(Doubleml):
     assumptions: ClassVar[tuple[str, ...]] = ('unconfoundedness', 'overlap')
 
     contents: Any = 'doubleml.DoubleMLAPOS'
+    multivalued: ClassVar[bool] = True
 
     def _adjust(self, setup: _Setup) -> pd.DataFrame:
         """Returns the data, with levels that are not numbers numbered.

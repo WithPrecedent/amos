@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import time
 from typing import Any, ClassVar
 
 import numpy as np
@@ -366,3 +367,19 @@ def test_html_to_text_munger() -> None:
         again.data[['html']], dataset.data[['html']])
     assert again.data['title'].tolist() == ['A', 'B', 'C', 'D']
     assert amos.library.classify('html_to_text') == 'munger'
+
+
+def test_html_to_text_is_fast_for_tags_that_never_close() -> None:
+    paragraphs = 30_000
+    start = time.perf_counter()
+    text = amos.mungers.html_to_text('<p>word ' * paragraphs)
+    assert text.split() == ['word'] * paragraphs
+    # Searching every open tag for each piece of text took over 10 seconds.
+    assert time.perf_counter() - start < 5
+
+
+def test_html_to_text_skips_nested_and_unclosed_tags() -> None:
+    convert = amos.mungers.html_to_text
+    skipped = '<div class="star-pagination"><b>1</b> 2 <i>3</div>'
+    assert convert(f'a {skipped} b') == 'a\nb'
+    assert convert('a </b> b <i>c</i>') == 'a b c'

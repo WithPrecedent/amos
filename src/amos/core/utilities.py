@@ -2,6 +2,7 @@
 
 Contents:
     accepted_parameters: limits parameters to those that a tool accepts.
+    check_expression: checks that an expression only uses columns and values.
     default_scorer: returns the scikit-learn scorer used when none is named.
     describe_tool: returns a name for a tool that can be stored in a record.
     environment: describes the software used to run a project.
@@ -22,6 +23,9 @@ Contents:
     technique_and_step: returns the technique that a step wraps and the
         step's name.
     unwrap_categorical: returns categorical values as their plain values.
+    warn_of_misspellings: logs a warning for parameters that look like a
+        misspelled name.
+    logger: the module's logger.
 
 """
 
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import difflib
 import functools
 import importlib.metadata
 import importlib.util
@@ -48,6 +53,8 @@ import numpy as np
 import pandas as pd
 
 from . import options
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     pass
@@ -78,11 +85,20 @@ _FOLLOWING_COMPARISON: re.Pattern[str] = re.compile(
     r'^\s*(?:==|!=|<=|>=|<|>|\bnot\s+in\b|\bin\b)')
 # Characters forbidden or unsafe in a single path segment.
 _UNSAFE_SEGMENT: re.Pattern[str] = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# A word, number, or text in quotes that follows a word with only spaces
+# between them.
+_NEXT_VALUE: re.Pattern[str] = re.compile(r'\s+([\w\'"]+)')
 # The name of the package at the start of a requirement (such as
 # "scikit-learn>=1.5") and the extra in its marker (such as
 # "; extra == 'sampling'").
 _REQUIREMENT_NAME: re.Pattern[str] = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 _REQUIREMENT_EXTRA: re.Pattern[str] = re.compile(r"extra == '([^']+)'")
+# Text in quotes or backticks, or a part of a `pandas` expression ("outside")
+# that reaches outside of the data: "@" before the name of a variable, or a
+# private attribute.
+_OUTSIDE: re.Pattern[str] = re.compile(
+    r"'(?:[^'\\]|\\.)*'|" + r'"(?:[^"\\]|\\.)*"|`[^`]*`'
+    r'|(?P<outside>@|\.\s*__)')
 # A column (a word or text in backticks) and "==" or "!=" at the end of text.
 _COMPARED_COLUMN: re.Pattern[str] = re.compile(
     r'(?P<column>`[^`]*`|[A-Za-z_]\w*)\s*(?:==|!=)\s*$')
@@ -125,6 +141,31 @@ def accepted_parameters(
             return dict(parameters)
         return {k: v for k, v in parameters.items() if k in names}
     return chrisjen.utilities.accepted_arguments(tool, parameters)
+
+
+def check_expression(expression: str) -> None:
+    """Checks that a `pandas` expression only uses columns and values.
+
+    `DataFrame.query` and `DataFrame.eval` let an expression name variables
+    of the code that runs it (after "@"), and through them any module, so a
+    settings file could run any command. amos has no use for either, so it
+    refuses them. Text in quotes or backticks can have any characters. This
+    closes the direct route, but an expression can still call the methods of
+    its columns, so use only settings that you trust.
+
+    Args:
+        expression: a `pandas` expression.
+
+    Raises:
+        ValueError: if the expression has "@" or an attribute whose name
+            starts with two underscores.
+
+    """
+    if any(m.group('outside') for m in _OUTSIDE.finditer(expression)):
+        message = (
+            f'{expression!r} uses "@" or a private attribute, which could run '
+            f'any code: use only columns and values')
+        raise ValueError(message)
 
 
 def default_scorer(task: str | None) -> str:
@@ -420,7 +461,9 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
     Raises:
         ValueError: if a word after "==" or "!=" is a column, and the column
             before the operator has that word as one of its values, so it is
-            not clear whether the word is a column or a value.
+            not clear whether the word is a column or a value. Also if two
+            words follow each other (as in "state == New York"), since Python
+            would join them into one ("NewYork").
 
     Returns:
         `expression`, with quotes around the words that are values.
@@ -439,7 +482,7 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
 
         Raises:
             ValueError: if the word is both a column and a value of the
-                column that it is compared to.
+                column that it is compared to, or another value follows it.
 
         Returns:
             The text, quoted if it is a word that is not a column or name.
@@ -456,6 +499,12 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
             # column name (possibly a typo), not a bare string value.
             if _FOLLOWING_COMPARISON.match(expression[match.end():]):
                 return match.group(0)
+            after = _NEXT_VALUE.match(expression, match.end())
+            if after is not None and not keyword.iskeyword(after.group(1)):
+                message = (
+                    f'{word} {after.group(1)} in {expression!r} is more than '
+                    f'one word: put the whole value in quotes')
+                raise ValueError(message)
             return repr(word)
         compared = _COMPARED_COLUMN.search(expression[:match.start()])
         if compared is not None:
@@ -653,6 +702,47 @@ def technique_and_step(node: Any) -> tuple[str, str] | None:
         return None
     technique = str(contents.name)
     return technique, str(node.name).removeprefix(f'{technique}_')
+
+
+def warn_of_misspellings(
+    tool: Callable[..., Any],
+    parameters: Mapping[str, Any],
+    accepted: Mapping[str, Any],
+    technique: str) -> None:
+    """Logs a warning for parameters that look like a misspelled name.
+
+    A tool is only passed the parameters that it accepts (see
+    `accepted_parameters`), since a section of the settings can be shared by
+    several techniques. So a parameter whose name is misspelled would be left
+    out without a word. One that is left out is reported if its name is
+    nearly that of a parameter that the tool accepts and that was not set.
+
+    Args:
+        tool: the tool (usually a class).
+        parameters: the parameters given.
+        accepted: those that are passed to the tool.
+        technique: name of the technique, for the message.
+
+    """
+    left_out = [str(name) for name in parameters if name not in accepted]
+    if not left_out:
+        return
+    names: Iterable[str] | None = None
+    if isinstance(tool, type) and hasattr(tool, 'get_params'):
+        names = _default_parameter_names(tool)
+    if names is None:
+        try:
+            names = inspect.signature(tool).parameters
+        except (TypeError, ValueError):
+            return
+    unset = [name for name in names if name not in accepted]
+    for name in left_out:
+        close = difflib.get_close_matches(name, unset, n = 1, cutoff = 0.85)
+        if close:
+            logger.warning(
+                f'{technique!r} does not use the parameter {name!r}: did you '
+                f'mean {close[0]!r}?')
+
 
 """ Private Functions """
 

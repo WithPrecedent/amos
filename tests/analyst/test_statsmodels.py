@@ -7,9 +7,11 @@ import importlib
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import SEED, make_regression, requires
+import sklearn.base
+from conftest import SEED, make_numeric, make_regression, requires
 
 import amos
+import chrisjen
 from amos import models
 
 # The kinds of `Statsmodel`, by the models that wrap them.
@@ -361,3 +363,59 @@ def test_exog_makes_one_array_of_floats() -> None:
     adapter.feature_names_in_ = np.asarray(named.columns)
     with pytest.raises(ValueError, match = 'named "const"'):
         adapter._exog(named)
+
+
+SEARCHES = {
+    'gee': ('classify', {'covariance': ['independence', 'exchangeable']}),
+    'glm': ('classify', {'constant': [True, False]}),
+    'logit_sm': ('classify', {'constant': [True, False]}),
+    'probit': ('classify', {'constant': [True, False]}),
+    'binomial_bayes_mixedglm': ('classify', {'constant': [True, False]}),
+    'mixedlm': ('regress', {'constant': [True, False]}),
+    'ols': ('regress', {'constant': [True, False]}),
+    'quantile_regression': ('regress', {'quantile': [0.25, 0.5, 0.75]}),
+    'robust_regression': ('regress', {'norm': ['huber_t', 'hampel']})}
+
+
+@pytest.mark.parametrize('search', ['grid', 'optuna'])
+@pytest.mark.parametrize('name', SEARCHES)
+def test_statsmodels_can_be_searched(name: str, search: str) -> None:
+    task, space = SEARCHES[name]
+    if search == 'optuna':
+        requires('optuna')
+        requires('optuna_integration')
+    data = make_numeric() if task == 'classify' else make_regression()
+    data['judge'] = [f'judge {i % 6}' for i in range(len(data))]
+    dataset = amos.Dataset(
+        data, label = 'target', seed = SEED, groups = ['judge'])
+    amos.splitters.TrainTest().apply(dataset)
+    kind = chrisjen.library.borrow(name)
+    kind().apply(dataset, search = search, n_iter = 2, **space)
+    table = dataset.tables[f'{name}_search']
+    [parameter] = space
+    assert f'param_{parameter}' in table.columns
+    assert table['mean_test_score'].notna().all()
+    assert getattr(dataset.model, parameter) in space[parameter]
+    assert sklearn.base.is_classifier(dataset.model) == (task == 'classify')
+
+
+def test_a_search_of_probabilities_scores_statsmodels() -> None:
+    dataset = amos.Dataset(make_numeric(), label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.models.LogitSM().apply(
+        dataset, search = 'grid', scoring = 'roc_auc', constant = [True, False])
+    scores = dataset.tables['logit_sm_search']['mean_test_score']
+    assert scores.between(0.5, 1).all()
+
+
+def test_a_search_after_a_sampler_scores_statsmodels() -> None:
+    requires('imblearn')
+    dataset = amos.Dataset(
+        make_numeric(rows = 300, weights = [0.8]),
+        label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.Smote().apply(dataset)
+    amos.models.LogitSM().apply(
+        dataset, search = 'grid', constant = [True, False])
+    table = dataset.tables['logit_sm_search']
+    assert table['mean_test_score'].notna().all()

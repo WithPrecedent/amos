@@ -270,7 +270,7 @@ def test_the_only_branch_left_is_named_by_its_model(
         project = amos.Project.create(
             settings, item = make_numeric(), id = 'run')
     columns = project.result.tables['regression_table_statistics'].columns
-    assert list(columns) == ['random_forest']
+    assert list(columns) == [project.result.model_name]
 
 
 def test_several_datasets_are_columns() -> None:
@@ -449,3 +449,28 @@ def test_project_export_includes_the_regression_table(
     assert {'regression_table.csv', 'regression_table.md'} <= names
     assert (folder / 'tables' / 'regression_table.csv').is_file()
     assert (folder / 'tables' / 'regression_table_statistics.csv').is_file()
+
+
+def test_marginal_effects_resample_only_the_features() -> None:
+    requires('imblearn')
+    requires('pyfixest')
+    data = make_numeric(rows = 300, weights = [0.75])
+    data['judge'] = np.arange(len(data)) % 7
+    dataset = amos.Dataset(
+        data, label = 'target', seed = SEED, groups = ['judge'])
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.Smote().apply(dataset)
+    amos.models.Fixest().apply(dataset, fixed_effects = ['judge'])
+    table = RegressionTable.create(dataset, marginal = True, simulations = 3)
+    assert table.estimates['standard_error'].notna().all()
+
+
+def test_the_scores_of_the_last_model_are_not_shown() -> None:
+    dataset = amos.Dataset(make_numeric(), label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.models.Logit().apply(dataset)
+    amos.validators.StratifiedKFold().apply(dataset)
+    before = dataset.metrics['cv_accuracy']
+    amos.models.Baseline().apply(dataset)
+    table = RegressionTable.create(dataset, simulations = 2)
+    assert table.statistics.loc['cv_accuracy'].iloc[0] < before

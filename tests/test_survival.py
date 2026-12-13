@@ -172,3 +172,25 @@ def test_survival_curves_count_the_rows_at_risk() -> None:
         tick, row = text.get_position()
         group = dataset.data['program'] == names[int(row)]
         assert int(text.get_text()) == int((days[group] >= tick).sum())
+
+
+def test_a_search_compares_cox_models_by_concordance() -> None:
+    requires('statsmodels')
+    rng = np.random.default_rng(SEED)
+    data = pd.DataFrame(rng.normal(size = (200, 2)), columns = ['a', 'b'])
+    times = rng.exponential(np.exp(-data['a']))
+    limit = rng.exponential(2.0, len(data))
+    data['time'] = np.minimum(times, limit)
+    data['event'] = (times <= limit).astype(int)
+    dataset = amos.Dataset(
+        data, label = 'time', task = 'regress', seed = SEED)
+    amos.splitters.TrainTest().apply(dataset)
+    amos.models.Cox().apply(
+        dataset, search = 'grid', event = 'event', penalizer = [0.0, 0.1])
+    scores = dataset.tables['cox_search']['mean_test_score']
+    assert scores.between(0.6, 1).all()
+    rows = dataset.test
+    score = dataset.model.score(
+        dataset.data.loc[rows, ['a', 'b', 'event']], dataset.y_test)
+    assert score == pytest.approx(amos.metrics.concordance_index(
+        dataset.y_test, dataset.predictions, dataset.data.loc[rows, 'event']))

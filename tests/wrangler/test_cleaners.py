@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pathlib
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -86,6 +88,10 @@ def test_filter_rows_condition_queries() -> None:
     assert query('race', ['W', 'B']) == "`race` in ['W', 'B']"
     assert query('count', 2) == '`count` == 2'
     assert query('index', 'indigo') == '`index` == indigo'
+    # Values can have spaces and apostrophes.
+    assert query('state', 'New York') == "`state` == 'New York'"
+    assert query('judge', "not O'Brien") == '`judge` != "O\'Brien"'
+    assert query('year', np.int64(1999)) == '`year` == 1999'
 
 
 def test_keep_columns_always_keeps_the_label(mixed: amos.Dataset) -> None:
@@ -170,3 +176,95 @@ def test_cleaners_record_changed_columns(cases: amos.Dataset) -> None:
         assert 'changed' not in cases.history[-1], kind
         pd.testing.assert_frame_equal(cases.data, before)
     assert amos.library.classify('clean_numbers') == 'cleaner'
+
+
+def test_filter_rows_keeps_values_with_spaces_and_apostrophes() -> None:
+    data = pd.DataFrame({
+        'state': ['New York', 'Ohio', 'New York'],
+        'judge': ["O'Brien", "O'Brien", 'Smith']})
+    dataset = amos.Dataset(data)
+    cleaners.FilterRows().apply(dataset, state = 'New York')
+    assert len(dataset.data) == 2
+    cleaners.FilterRows().apply(dataset, judge = "not O'Brien")
+    assert dataset.data['judge'].tolist() == ['Smith']
+
+
+def test_filter_rows_cannot_run_code(tmp_path: pathlib.Path) -> None:
+    mark = tmp_path / 'mark'
+    dataset = amos.Dataset(pd.DataFrame({'email': ['a@b.org', 'c']}))
+    run = f".modules['os'].system('touch {mark}') == 0"
+    for query in (
+        f"@pd.io.common.os.system('touch {mark}') == 0",
+        f"email.map.__globals__['sys']{run}",
+        f"email.__class__.__init__.__globals__['sys']{run}"):
+        with pytest.raises(ValueError, match = 'could run any code'):
+            cleaners.FilterRows().apply(dataset, query = query)
+    assert not mark.exists()
+    cleaners.FilterRows().apply(dataset, query = "email == 'a@b.org'")
+    assert len(dataset.data) == 1
+
+
+def test_the_order_column_is_renamed_and_kept() -> None:
+    data = pd.DataFrame({'a': [1, 2], 'b': [3, 4], 'date': [5, 6]})
+    dataset = amos.Dataset(data, order = 'date')
+    cleaners.RenameColumns().apply(dataset, names = {'date': 'filed'})
+    assert dataset.order == 'filed'
+    assert dataset.features == ['a', 'b']
+    cleaners.KeepColumns().apply(dataset, columns = ['a'])
+    assert list(dataset.data.columns) == ['a', 'filed']
+
+
+def test_clean_booleans_keeps_missing_whole_numbers() -> None:
+    data = pd.DataFrame({'won': pd.array([1, 0, None], dtype = 'Int64')})
+    dataset = amos.Dataset(data)
+    cleaners.CleanBooleans().apply(dataset, columns = ['won'])
+    assert dataset.data['won'].tolist() == [True, False, pd.NA]
+
+
+@pytest.mark.parametrize(('condition', 'expected'), [
+    ('== New York', "== 'New York'"),
+    ("!= O'Brien", '!= "O\'Brien"'),
+    ('== Research and Development', "== 'Research and Development'"),
+    ('== Smith-Jones', "== 'Smith-Jones'"),
+    ('== St. Louis', "== 'St. Louis'"),
+    ('>= 2001-12-31', ">= '2001-12-31'"),
+    ('in [New York, Ohio]', "in ['New York', Ohio]"),
+    ("not in ['New York', O'Brien]", 'not in [\'New York\', "O\'Brien"]'),
+    ('in [1, 2]', 'in [1, 2]'),
+    # Expressions are not changed.
+    ('== age * 2', '== age * 2'),
+    ('== `first name`', '== `first name`'),
+    ('== B or race == W', '== B or race == W'),
+    ("== 'New York'", "== 'New York'"),
+    ('> 5 and age < 9', '> 5 and age < 9'),
+    ('== abs(age)', '== abs(age)'),
+    ('> -1', '> -1')])
+def test_conditions_quote_values_after_an_operator(
+    condition: str,
+    expected: str) -> None:
+    columns = ['age', 'race', 'first name']
+    assert _rows._condition_query(
+        'state', condition, columns) == f'`state` {expected}'
+
+
+def test_filter_rows_compares_values_of_several_words() -> None:
+    data = pd.DataFrame({
+        'state': ['New York', 'Ohio', 'New York', 'Utah'],
+        'filed': ['2001-01-31', '2002-01-31', '2003-01-31', '2004-01-31']})
+
+    def kept(**conditions: str) -> list[int]:
+        """Returns the rows that meet the conditions."""
+        dataset = amos.Dataset(data.copy())
+        cleaners.FilterRows().apply(dataset, **conditions)
+        return dataset.data.index.tolist()
+
+    assert kept(state = '== New York') == [0, 2]
+    assert kept(state = '!= New York') == [1, 3]
+    assert kept(state = 'in [New York, Utah]') == [0, 2, 3]
+    assert kept(state = 'not in [New York, Utah]') == [1]
+    assert kept(state = '== New York', filed = '> 2002-12-31') == [2]
+
+
+def test_a_list_with_an_unclear_value_is_an_error() -> None:
+    with pytest.raises(ValueError, match = 'in quotes'):
+        _rows._condition_query('name', "in ['Doe, Jane', New York]")

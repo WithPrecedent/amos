@@ -224,7 +224,22 @@ class Statsmodel:
                 'ordinal_regression'
             )
             raise AttributeError(message)
-        return self._probabilities
+
+        # scikit-learn reads the name of the function to know that it returns
+        # a column for each class, so `_probabilities` cannot be returned.
+        def predict_proba(x: pd.DataFrame) -> np.ndarray:
+            """Returns the probability of each class for each row of `x`.
+
+            Args:
+                x: the same columns as the model was fitted to.
+
+            Returns:
+                One column for each class, in the order of `classes_`.
+
+            """
+            return self._probabilities(x)
+
+        return predict_proba
 
     """ Public Methods """
 
@@ -1140,8 +1155,22 @@ class ProportionalHazards:
         return np.asarray(survival @ widths, dtype = float)
 
     def score(self, x: pd.DataFrame, y: pd.Series) -> float:
-        """Returns the R² of predicted expected times."""
-        return _score(self.predict(x), y, classify = False)
+        """Returns the concordance index of the predicted times.
+
+        Args:
+            x: the same columns as the model was fitted to, with the event
+                column, if there is one.
+            y: the time until the event or until the row was censored.
+
+        Returns:
+            The share of the pairs of rows that can be compared whose times
+                are predicted in the right order (see
+                `amos.metrics.concordance_index`).
+
+        """
+        happened = None if self.event is None else x[self.event].astype(int)
+        metrics = importlib.import_module('amos.core.metrics')
+        return float(metrics.concordance_index(y, self.predict(x), happened))
 
     def set_params(self, **parameters: Any) -> ProportionalHazards:
         """Sets parameters, as scikit-learn expects.

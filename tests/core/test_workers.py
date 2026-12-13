@@ -6,6 +6,7 @@ import dataclasses
 
 import pandas as pd
 import pytest
+from conftest import SEED, make_numeric
 
 import amos
 import chrisjen
@@ -184,3 +185,21 @@ def test_experiment_records_what_every_path_skipped(
         assert 'no table of coefficients' in entries[0]['reason']
     assert result.history[-1]['skipped_techniques'] == experiment.skipped
     assert result.tables['analyst_comparison'].shape[0] == 2
+
+
+def test_an_experiment_ranks_by_cross_validation_if_it_can() -> None:
+    dataset = amos.Dataset(
+        make_numeric(), label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    experiment = amos.Experiment(
+        name = 'models', criteria = amos.metrics.Accuracy())
+    experiment.populate([
+        [amos.models.Logit(), amos.models.Baseline()],
+        [amos.validators.StratifiedKFold(
+            parameters = {'metrics': ['accuracy']})]])
+    result = experiment.apply(dataset)
+    table = result.tables['models_comparison']
+    assert table['score'].tolist() == table['cv_accuracy'].tolist()
+    # The table still shows the metric on the test rows.
+    assert table['accuracy'].iloc[0] == pytest.approx(
+        amos.metrics.Accuracy().measure(result))

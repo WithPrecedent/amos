@@ -158,7 +158,8 @@ class LoadChunks(Loader):
                     refresh = refresh,
                     timeout = timeout,
                     session = session,
-                    resume = resume)
+                    resume = resume,
+                    same_source = file_name is None)
         else:
             target = _find(pathlib.Path(text).expanduser(), folder)
         frames: list[pd.DataFrame] = []
@@ -562,11 +563,16 @@ def _where(
         where: an expression for `DataFrame.query`, or a function that
             returns a boolean value for each row.
 
+    Raises:
+        ValueError: if the expression uses "@" or a private attribute (see
+            `utilities.check_expression`).
+
     Returns:
         The rows that are kept.
 
     """
     if isinstance(where, str):
+        utilities.check_expression(where)
         return frame.query(where, local_dict = {}, global_dict = {})
     # A missing value (such as a comparison with missing text) keeps no row.
     found = pd.Series(where(frame)).fillna(value = False)

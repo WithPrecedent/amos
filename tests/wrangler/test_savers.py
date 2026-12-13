@@ -164,3 +164,25 @@ def test_a_long_branch_label_is_cut_and_hashed() -> None:
     assert safe.startswith('technique_0-technique_1-')
     assert safe != _base._safe_label(label + ' > other')
     assert _base._safe_label('standard > logit') == 'standard-logit'
+
+
+def test_a_save_that_stops_keeps_the_file_before_it(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch) -> None:
+    saver = savers.SaveData()
+    dataset = amos.Dataset(pd.DataFrame({'x': [1]}))
+    saver.save(dataset, tmp_path, 'data', table_format = False)
+    path = tmp_path / 'data.joblib'
+    before = path.read_bytes()
+
+    def stop(item: Any, *, file_path: pathlib.Path, **kwargs: Any) -> None:
+        """Writes part of a file and stops, as a full disk would."""
+        file_path.write_bytes(b'part')
+        message = 'no space left'
+        raise OSError(message)
+
+    monkeypatch.setattr(saver.clerk, 'save', stop)
+    with pytest.raises(OSError, match = 'no space left'):
+        saver.save(dataset, tmp_path, 'data', table_format = False)
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob('.*.joblib'))

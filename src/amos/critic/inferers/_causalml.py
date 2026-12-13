@@ -29,6 +29,7 @@ from ._base import (
     _levels,
     _prepare,
     _quiet,
+    _require_complete,
     _require_treatment,
     _seeded,
 )
@@ -130,6 +131,7 @@ class Causalml(Inferer, abc.ABC):
         _import_causalml()
         frame, label, controls = _prepare(item, [treatment], self.name)
         values = item.data[treatment]
+        _require_complete(values, self.name)
         levels = _levels(values)
         control = levels[0] if control is None else control
         if len(levels) < 2 or control not in levels:  # noqa: PLR2004

@@ -147,7 +147,13 @@ class Metric(chrisjen.Criteria, abc.ABC):
     def score(self, item: base.Dataset) -> float:
         """Returns the score of `item` for comparison. Higher is better.
 
-        This is how `chrisjen` designs use a metric as their criteria.
+        This is how `chrisjen` designs use a metric as their criteria. If the
+        dataset's model was cross-validated with the metric (by a validator
+        applied before this), the mean score of the folds is used, so that
+        the best of several models is not chosen by the test rows that its
+        performance is then measured on. Otherwise (or if the metric has
+        parameters of its own, which a validator does not use), the score is
+        that of the dataset's predictions.
 
         Args:
             item: the dataset to score.
@@ -156,7 +162,10 @@ class Metric(chrisjen.Criteria, abc.ABC):
             The score, negated if lower scores are better.
 
         """
-        value = self.measure(item)
+        found = (
+            item.metrics.get(f'cv_{self.name}')
+            if self.parameters == type(self)().parameters else None)
+        value = self.measure(item) if found is None else float(found)
         return value if self.greater_is_better else -value
 
     """ Private Methods """

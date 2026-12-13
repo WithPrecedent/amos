@@ -6,6 +6,62 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Security & Safety
+
+* Expressions in `filter_rows`, `derive_columns`, and `load_chunks` cannot use
+  private attributes (or "@"). The empty scopes of 0.11.0 did not stop an
+  expression from reaching any module through the attributes of a column's
+  methods, so a settings file could still run any command.
+* **Breaking:** `load_files` no longer loads pickle or joblib files unless
+  `allow_unsafe = True`, as `download` does, since a folder may hold files
+  that you did not mean to load. Both now treat hdf files in the same way.
+* The history leaves out the user name, password, and query of a URL, which can
+  hold a token.
+
+### Changes that can change results
+
+* An `experiment` ranks its combinations by their cross-validated score if a
+  validator in each scores the criterion, so that the winner is not chosen by
+  the test rows that its performance is then measured on.
+* A search for parameters after a sampler applies the sampler again to what
+  each fold learns from. The folds did not score synthetic rows, but still
+  learned from copies of the rows that they scored.
+* A missing value of a treatment is an error in the inferers (except
+  `difference_in_differences`, where it means never treated), with a message
+  that says how many rows lack one. So is a treatment, instrument, or label
+  that is not numbers and does not have two values, which was made the last
+  value against the rest (except for `potential_outcomes` and causalml's
+  inferers, which take several).
+* Fitting a model removes the metrics and the evaluators' tables of the model
+  before it, which were taken for those of the new one (such as "cv_accuracy"
+  in a `regression_table`).
+* `time_split` and `time_series_split` use the dataset's `order` by default.
+* A search of `cox` compares models by their concordance index, which takes
+  account of the rows that were censored, unless "scoring" is set.
+* Rows that share an index label are an error when the data is split or a model
+  is fitted. They were multiplied.
+
+### Fixes
+
+* `filter_rows` finds values with spaces, apostrophes, or dashes (such as "New
+  York" or an unquoted date) after an operator or in a list, as well as alone.
+  In a `query` or an expression of `derive_columns`, two words together that
+  are not in quotes are an error, rather than one value that no row has.
+* A download of a file that has the name of one from another URL is an error
+  (unless `file_name` is set), rather than the other file. A hidden file beside
+  each download records a hash of its URL.
+* A download is resumed only if the file has not changed, and one that had
+  arrived whole is finished. Downloads of a file at the same time no longer
+  share a partial file, unless they can be resumed.
+* `logit_sm`, `glm`, and the other classifiers that wrap statsmodels can be
+  searched by a scorer of probabilities (such as "roc_auc"), whose scores were
+  all missing.
+* `keep_columns` keeps the dataset's `order`.
+* A parameter that looks like a misspelling of one that a tool accepts is
+  logged as a warning.
+* A member of a zip archive without an extension can be loaded.
+* `html_to_text` is much faster for markup that does not close its tags.
+
 ### Documentation
 
 * Added the AMOS logo to the top of the README and removed the

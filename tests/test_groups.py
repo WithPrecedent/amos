@@ -148,3 +148,33 @@ def test_polars_data() -> None:
 
 def test_dates_are_a_kind_of_feature(mixed: amos.Dataset) -> None:
     assert mixed.dates == ['joined']
+
+
+def test_samplers_copy_groups_of_numbers_and_booleans() -> None:
+    requires('imblearn')
+    data = make_numeric(rows = 300, weights = [0.85])
+    data['judge'] = [i % 7 for i in range(len(data))]
+    data['weight'] = [1.0 + (i % 3) for i in range(len(data))]
+    data['won'] = [i % 2 == 0 for i in range(len(data))]
+    groups = ['judge', 'weight', 'won']
+    for kind in (amos.samplers.RandomUnder, amos.samplers.RandomOver):
+        dataset = amos.Dataset(
+            data.copy(), label = 'target', seed = SEED, groups = groups)
+        amos.splitters.Stratified().apply(dataset)
+        kind().apply(dataset)
+        training = dataset.data.loc[dataset.train, groups]
+        # Every row copies a real row, so the groups keep their types.
+        assert not training.isna().any().any()
+        assert training.dtypes.to_dict() == data[groups].dtypes.to_dict()
+    dataset = amos.Dataset(
+        data.copy(), label = 'target', seed = SEED, groups = groups)
+    amos.splitters.Stratified().apply(dataset)
+    original = len(dataset.train)
+    amos.samplers.Smote().apply(dataset)
+    training = dataset.data.loc[dataset.train, groups]
+    # Synthetic rows have no groups, so whole numbers and booleans become
+    # pandas' nullable types, which can hold a missing value.
+    assert str(training['judge'].dtype) == 'Int64'
+    assert str(training['won'].dtype) == 'boolean'
+    assert str(training['weight'].dtype) == 'float64'
+    assert (training.notna().sum() == original).all()

@@ -179,3 +179,20 @@ def test_load_chunks_downloads_and_loads_chosen_rows(
     assert empty.data.columns.tolist() == ['id']
     assert empty.data.empty
     assert amos.library.classify('load_chunks') == 'loader'
+
+
+def test_no_rows_keep_the_name_of_one_column(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / 'data.csv'
+    path.write_text('name,value\na,1\n')
+    data = loaders.LoadChunks().load(
+        path, columns = 'name', keep = {'name': 'b'})
+    assert list(data.columns) == ['name']
+    assert data.empty
+
+
+def test_where_cannot_run_code(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / 'data.csv'
+    path.write_text('name,value\na,1\n')
+    with pytest.raises(ValueError, match = 'could run any code'):
+        loaders.LoadChunks().load(
+            path, where = '@pd.io.common.os.getcwd() == 0')

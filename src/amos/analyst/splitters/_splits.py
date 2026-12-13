@@ -141,7 +141,8 @@ class TimeSplit(Splitter):
             item: the dataset to split.
             test_size: share of the rows to put in the test set.
             order: name of the column to order the rows by (such as a date).
-                Defaults to `None`, which uses the current order of the rows.
+                Defaults to `None`, which uses the dataset's `order`, or else
+                the current order of the rows.
             **kwargs: not used.
 
         Returns:
@@ -149,6 +150,7 @@ class TimeSplit(Splitter):
 
         """
         data = item.data
+        order = order or next(iter(item._order_column()), None)
         if order is not None:
             data = data.sort_values(order, kind = 'stable')
         cut = len(data) - round(len(data) * test_size)

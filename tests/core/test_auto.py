@@ -838,3 +838,41 @@ def test_choosers_are_found_by_their_genre() -> None:
 
 def test_warnings_from_amos_have_their_own_category() -> None:
     assert issubclass(amos.AmosWarning, UserWarning)
+
+
+def _many(rows: int = 12_000) -> amos.Dataset:
+    """Returns a dataset with more rows than a profile samples."""
+    rng = np.random.default_rng(SEED)
+    data = pd.DataFrame(rng.normal(size = (rows, 2)), columns = ['a', 'b'])
+    data['y'] = (np.arange(rows) % 4 == 0).astype(int)
+    return amos.Dataset(data, label = 'y', seed = SEED)
+
+
+def test_a_profile_counts_every_row() -> None:
+    dataset = _many()
+    found = auto.profile(dataset)
+    assert found.rows == 12_000
+    assert found.minority == 3_000
+    reasons = {
+        name: auto._screen_model(name, found, dataset, {})
+        for name in ('svm', 'knn')}
+    assert reasons == {
+        'svm': 'is too slow for more than 10000 rows', 'knn': None}
+
+
+def test_a_profile_finds_a_missing_value_in_any_row() -> None:
+    dataset = _many()
+    sampled = auto.profiled_rows(dataset)
+    outside = dataset.data.index.difference(sampled)[0]
+    dataset.data.loc[outside, 'a'] = np.nan
+    assert auto.profile(dataset).missing
+    with pytest.raises(amos.AssumptionError, match = 'missing values'):
+        amos.models.Logit().apply(dataset)
+
+
+def test_auto_sampler_can_remove_rows_of_a_large_dataset() -> None:
+    dataset = _many(60_000)
+    amos.splitters.Stratified().apply(dataset)
+    auto.AutoSampler().apply(dataset)
+    table = dataset.tables['auto_sampler']
+    assert list(table.index[table['chosen']]) == ['random_under']
