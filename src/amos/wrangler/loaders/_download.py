@@ -63,6 +63,7 @@ class Download(Loader):
         required_member: str | None = None,
         resume: bool = False,
         session: Any = None,
+        trusted: bool = False,
         **kwargs: Any) -> Any:
         """Downloads the data at `source` (unless it was before) and loads it.
 
@@ -93,6 +94,10 @@ class Download(Loader):
             session: an object with a `get` method like a `requests.Session`.
                 Defaults to `None`, in which case one that identifies `amos`
                 is made.
+            trusted: whether the file may be one that can run code when it is
+                loaded (in the "pickle", "joblib", or "hdf" format). Defaults
+                to `False`. Set it to true only if you trust whoever made the
+                file and the site that it comes from.
             **kwargs: for a URL, parameters for `read`, such as
                 "file_format", "member", and parameters for the reader. For
                 OpenML, parameters for `fetch_openml`, such as "version" or
@@ -100,7 +105,9 @@ class Download(Loader):
 
         Raises:
             ValueError: if `source` is a URL whose scheme is not http or
-                https.
+                https, the file can run code and is not `trusted`, or (with
+                no `file_name`) the input folder has a file of the same name
+                from another URL.
 
         Returns:
             The loaded data: the file's, or the OpenML dataset as
@@ -137,8 +144,9 @@ class Download(Loader):
                 timeout = timeout,
                 session = session,
                 resume = resume,
-                required_member = required_member)
-        return self.read(path, **kwargs)
+                required_member = required_member,
+                same_source = file_name is None)
+        return self.read(path, trusted = trusted, **kwargs)
 
     """ Private Methods """
 

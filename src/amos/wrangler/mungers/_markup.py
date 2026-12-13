@@ -15,6 +15,7 @@ Contents:
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import functools
 import html
@@ -71,6 +72,10 @@ class _TextExtractor(html.parser.HTMLParser):
         stack: the tags that are open (started but not yet closed), from the
             outermost to the innermost, each with whether its contents are
             skipped.
+        skipped: how many of the tags in `stack` are skipped.
+        open: how many times each tag is in `stack`. These counts keep each
+            tag from searching the whole stack, which is long in markup that
+            never closes its tags.
         block_tags: tags that start a new line.
         skipped_tags: tags whose text is left out.
         skipped_classes: classes of elements whose text is left out.
@@ -89,6 +94,8 @@ class _TextExtractor(html.parser.HTMLParser):
         super().__init__(convert_charrefs = True)
         self.parts: list[str] = []
         self.stack: list[tuple[str, bool]] = []
+        self.skipped: int = 0
+        self.open: collections.Counter[str] = collections.Counter()
         self.block_tags = block_tags
         self.skipped_tags = skipped_tags
         self.skipped_classes = skipped_classes
@@ -104,7 +111,7 @@ class _TextExtractor(html.parser.HTMLParser):
                 skipped.
 
         """
-        return any(skip for _, skip in self.stack)
+        return self.skipped > 0
 
     """ Public Methods """
 
@@ -129,6 +136,8 @@ class _TextExtractor(html.parser.HTMLParser):
             self.parts.append('\n')
         if tag not in _VOID_TAGS:
             self.stack.append((tag, skip))
+            self.skipped += skip
+            self.open[tag] += 1
 
     def handle_endtag(self, tag: str) -> None:
         """Records a closing tag, closing any tags left open inside it.
@@ -144,10 +153,13 @@ class _TextExtractor(html.parser.HTMLParser):
         """
         if tag in self.block_tags:
             self.parts.append('\n')
-        names = [name for name, _ in self.stack]
-        if tag in names:
-            position = len(names) - 1 - names[::-1].index(tag)
-            del self.stack[position:]
+        if not self.open[tag]:
+            return
+        closed = None
+        while closed != tag:
+            closed, skip = self.stack.pop()
+            self.skipped -= skip
+            self.open[closed] -= 1
 
     def handle_data(self, data: str) -> None:
         """Records text, unless it is inside a skipped element.

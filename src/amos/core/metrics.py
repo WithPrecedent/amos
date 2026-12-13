@@ -36,6 +36,7 @@ Contents:
 from __future__ import annotations
 
 import abc
+import bisect
 import dataclasses
 from typing import Any, ClassVar, NoReturn
 
@@ -146,7 +147,13 @@ class Metric(chrisjen.Criteria, abc.ABC):
     def score(self, item: base.Dataset) -> float:
         """Returns the score of `item` for comparison. Higher is better.
 
-        This is how `chrisjen` designs use a metric as their criteria.
+        This is how `chrisjen` designs use a metric as their criteria. If the
+        dataset's model was cross-validated with the metric (by a validator
+        applied before this), the mean score of the folds is used, so that
+        the best of several models is not chosen by the test rows that its
+        performance is then measured on. Otherwise (or if the metric has
+        parameters of its own, which a validator does not use), the score is
+        that of the dataset's predictions.
 
         Args:
             item: the dataset to score.
@@ -155,7 +162,10 @@ class Metric(chrisjen.Criteria, abc.ABC):
             The score, negated if lower scores are better.
 
         """
-        value = self.measure(item)
+        found = (
+            item.metrics.get(f'cv_{self.name}')
+            if self.parameters == type(self)().parameters else None)
+        value = self.measure(item) if found is None else float(found)
         return value if self.greater_is_better else -value
 
     """ Private Methods """
@@ -690,11 +700,25 @@ def concordance_index(
         happened = np.asarray(event_observed).astype(bool)
     pairs = 0
     correct = 0.0
-    for row in np.flatnonzero(happened):
-        later = (times > times[row]) | ((times == times[row]) & ~happened)
-        pairs += int(later.sum())
-        correct += (scores[later] > scores[row]).sum()
-        correct += (scores[later] == scores[row]).sum() / 2
+    # Rows are taken from the latest time to the earliest, so the rows that
+    # each event is compared with are those already taken: `waiting` counts
+    # them, and `later` has their scores in order. A row without a time is
+    # compared with none, and a missing score is never in the right order.
+    waiting = 0
+    later: list[float] = []
+    order = np.argsort(-times, kind = 'stable')
+    order = order[~np.isnan(times[order])]
+    starts = np.flatnonzero(np.diff(times[order])) + 1
+    for rows in np.split(order, starts):
+        events = scores[rows[happened[rows]]]
+        others = scores[rows[~happened[rows]]]
+        waiting += _add_scores(later, others)
+        pairs += waiting * len(events)
+        for score in events[~np.isnan(events)]:
+            lower = bisect.bisect_left(later, score)
+            upper = bisect.bisect_right(later, score)
+            correct += len(later) - upper + (upper - lower) / 2
+        waiting += _add_scores(later, events)
     if not pairs:
         message = 'no two rows can be compared (did any event happen?)'
         raise ValueError(message)
@@ -702,6 +726,22 @@ def concordance_index(
 
 
 """ Private Functions """
+
+
+def _add_scores(ordered: list[float], scores: np.ndarray) -> int:
+    """Adds scores to a list that is kept in order.
+
+    Args:
+        ordered: the scores so far, from lowest to highest, which is changed.
+        scores: the scores to add. Those that are missing are not added.
+
+    Returns:
+        The number of `scores`, with those that are missing.
+
+    """
+    for score in scores[~np.isnan(scores)]:
+        bisect.insort(ordered, float(score))
+    return len(scores)
 
 
 def _group(item: base.Dataset, group: str | None, name: str) -> str:

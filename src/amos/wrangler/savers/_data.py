@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
+import uuid
 import warnings
 from collections.abc import Callable
 from typing import Any, cast
@@ -105,11 +106,17 @@ class SaveData(Saver):
         if table_format:
             kind = _format_named(str(table_format), clerk)
         dataset_path = folder / f'{file_name}.{_DATASET_FORMAT}'
-        clerk.save(
-            item,
-            file_path = dataset_path,
-            file_format = _DATASET_FORMAT,
-            compress = compress)
+        # A save that stops must not replace the file of an earlier run.
+        partial = folder / f'.{uuid.uuid4().hex}.{_DATASET_FORMAT}'
+        try:
+            clerk.save(
+                item,
+                file_path = partial,
+                file_format = _DATASET_FORMAT,
+                compress = compress)
+            partial.replace(dataset_path)
+        finally:
+            partial.unlink(missing_ok = True)
         paths = [dataset_path]
         if kind is not None:
             extension = _extension_of(kind)

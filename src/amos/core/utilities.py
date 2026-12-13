@@ -2,6 +2,7 @@
 
 Contents:
     accepted_parameters: limits parameters to those that a tool accepts.
+    check_expression: checks that an expression only uses columns and values.
     default_scorer: returns the scikit-learn scorer used when none is named.
     describe_tool: returns a name for a tool that can be stored in a record.
     environment: describes the software used to run a project.
@@ -19,6 +20,9 @@ Contents:
         the data.
     technique_and_step: returns the technique that a step wraps and the
         step's name.
+    warn_of_misspellings: logs a warning for parameters that look like a
+        misspelled name.
+    logger: the module's logger.
 
 """
 
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import difflib
 import functools
 import importlib.metadata
 import inspect
@@ -44,6 +49,8 @@ from . import options
 
 if TYPE_CHECKING:
     import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 # Names of NVIDIA's CUDA driver library on Linux and on Windows.
 _CUDA_DRIVERS: tuple[str, ...] = ('libcuda.so.1', 'libcuda.so', 'nvcuda.dll')
@@ -66,6 +73,12 @@ _BARE_WORD: re.Pattern[str] = re.compile(
 # "; extra == 'sampling'").
 _REQUIREMENT_NAME: re.Pattern[str] = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 _REQUIREMENT_EXTRA: re.Pattern[str] = re.compile(r"extra == '([^']+)'")
+# Text in quotes or backticks, or a part of a `pandas` expression ("outside")
+# that reaches outside of the data: "@" before the name of a variable, or a
+# private attribute.
+_OUTSIDE: re.Pattern[str] = re.compile(
+    r"'(?:[^'\\]|\\.)*'|" + r'"(?:[^"\\]|\\.)*"|`[^`]*`'
+    r'|(?P<outside>@|\.\s*__)')
 # A column (a word or text in backticks) and "==" or "!=" at the end of text.
 _COMPARED_COLUMN: re.Pattern[str] = re.compile(
     r'(?P<column>`[^`]*`|[A-Za-z_]\w*)\s*(?:==|!=)\s*$')
@@ -108,6 +121,31 @@ def accepted_parameters(
             return dict(parameters)
         return {k: v for k, v in parameters.items() if k in names}
     return chrisjen.utilities.accepted_arguments(tool, parameters)
+
+
+def check_expression(expression: str) -> None:
+    """Checks that a `pandas` expression only uses columns and values.
+
+    `DataFrame.query` and `DataFrame.eval` let an expression name variables
+    of the code that runs it (after "@"), and through them any module, so a
+    settings file could run any command. amos has no use for either, so it
+    refuses them. Text in quotes or backticks can have any characters. This
+    closes the direct route, but an expression can still call the methods of
+    its columns, so use only settings that you trust.
+
+    Args:
+        expression: a `pandas` expression.
+
+    Raises:
+        ValueError: if the expression has "@" or an attribute whose name
+            starts with two underscores.
+
+    """
+    if any(m.group('outside') for m in _OUTSIDE.finditer(expression)):
+        message = (
+            f'{expression!r} uses "@" or a private attribute, which could run '
+            f'any code: use only columns and values')
+        raise ValueError(message)
 
 
 def default_scorer(task: str | None) -> str:
@@ -524,6 +562,47 @@ def technique_and_step(node: Any) -> tuple[str, str] | None:
         return None
     technique = str(contents.name)
     return technique, str(node.name).removeprefix(f'{technique}_')
+
+
+def warn_of_misspellings(
+    tool: Callable[..., Any],
+    parameters: Mapping[str, Any],
+    accepted: Mapping[str, Any],
+    technique: str) -> None:
+    """Logs a warning for parameters that look like a misspelled name.
+
+    A tool is only passed the parameters that it accepts (see
+    `accepted_parameters`), since a section of the settings can be shared by
+    several techniques. So a parameter whose name is misspelled would be left
+    out without a word. One that is left out is reported if its name is
+    nearly that of a parameter that the tool accepts and that was not set.
+
+    Args:
+        tool: the tool (usually a class).
+        parameters: the parameters given.
+        accepted: those that are passed to the tool.
+        technique: name of the technique, for the message.
+
+    """
+    left_out = [str(name) for name in parameters if name not in accepted]
+    if not left_out:
+        return
+    names: Iterable[str] | None = None
+    if isinstance(tool, type) and hasattr(tool, 'get_params'):
+        names = _default_parameter_names(tool)
+    if names is None:
+        try:
+            names = inspect.signature(tool).parameters
+        except (TypeError, ValueError):
+            return
+    unset = [name for name in names if name not in accepted]
+    for name in left_out:
+        close = difflib.get_close_matches(name, unset, n = 1, cutoff = 0.85)
+        if close:
+            logger.warning(
+                f'{technique!r} does not use the parameter {name!r}: did you '
+                f'mean {close[0]!r}?')
+
 
 """ Private Functions """
 

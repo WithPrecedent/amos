@@ -618,3 +618,12 @@ def test_mergers_work_in_a_project(
     assert merger.clerk is project.clerk
     assert amos.library.classify('merge_summary') == 'merger'
     project.export()
+
+
+def test_large_whole_number_keys_are_compared_exactly() -> None:
+    # As floats, both ids would be 9007199254740992.
+    dataset = amos.Dataset(pd.DataFrame({'id': [2 ** 53 + 1, 2 ** 53]}))
+    other = pd.DataFrame({
+        'id': pd.array([2 ** 53], dtype = 'Int64'), 'name': ['right']})
+    amos.mergers.MergeKeys().apply(dataset, source = other, on = 'id')
+    assert dataset.data['name'].isna().tolist() == [True, False]

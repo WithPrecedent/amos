@@ -12,11 +12,13 @@ Contents:
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ...core import utilities
@@ -128,6 +130,8 @@ class FilterRows(Cleaner):
 
         Raises:
             KeyError: if a condition is for a column that is not in the data.
+            ValueError: if the query or a condition uses "@" or a private
+                attribute (see `utilities.check_expression`).
 
         Returns:
             The rows that match `query` and every condition. If there are
@@ -142,17 +146,23 @@ class FilterRows(Cleaner):
             )
             raise KeyError(message)
         parts = [] if query is None else [str(query)]
-        parts.extend(_condition_query(c, v) for c, v in conditions.items())
+        parts.extend(
+            _condition_query(c, v, data.columns)
+            for c, v in conditions.items())
         if not parts:
             return data
         joined = ' and '.join(f'({p})' for p in parts)
+        utilities.check_expression(joined)
         return data.query(utilities.quote_bare_values(joined, data))
 
 
 """ Private Functions """
 
 
-def _condition_query(column: str, condition: Any) -> str:
+def _condition_query(
+    column: str,
+    condition: Any,
+    columns: Collection[Any] = ()) -> str:
     """Returns a `pandas` query of `condition` for `column`.
 
     Args:
@@ -160,6 +170,8 @@ def _condition_query(column: str, condition: Any) -> str:
         condition: a comparison and a value (such as "> 5" or "not in [1,
             2]"), "not" and a value (which means "!="), a list (which means
             "in"), or a value alone (which means "==").
+        columns: the columns of the data, which a value alone can name.
+            Defaults to an empty `tuple`.
 
     Returns:
         The query, with the column's name in backticks.
@@ -168,11 +180,35 @@ def _condition_query(column: str, condition: Any) -> str:
     name = f'`{column}`'
     if isinstance(condition, list | tuple | set):
         return f'{name} in {list(condition)!r}'
+    if isinstance(condition, np.generic):
+        condition = condition.item()
     if not isinstance(condition, str):
         return f'{name} == {condition!r}'
     text = condition.strip()
     if _COMPARISON.match(text):
         return f'{name} {text}'
     if text.startswith('not '):
-        return f'{name} != {text[4:].strip()}'
-    return f'{name} == {text}'
+        return f'{name} != {_literal(text[4:].strip(), columns)}'
+    return f'{name} == {_literal(text, columns)}'
+
+
+def _literal(text: str, columns: Collection[Any]) -> str:
+    """Returns a value of a condition as a query writes it.
+
+    Args:
+        text: the value, as the settings write it.
+        columns: the columns of the data.
+
+    Returns:
+        `text` itself if it is a column (or is in backticks) or a Python
+            value (such as "1" or "'B'"), and otherwise `text` in quotes (so
+            that "New York" and "O'Brien" are values).
+
+    """
+    if text in columns or text.startswith('`'):
+        return text
+    try:
+        ast.literal_eval(text)
+    except (SyntaxError, TypeError, ValueError):
+        return repr(text)
+    return text

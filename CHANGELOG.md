@@ -4,6 +4,64 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## Unreleased
+
+* Samplers no longer fail on a dataset whose groups are whole numbers,
+  other numbers, or booleans: `Dataset.resample` filled a new row's groups
+  with `pandas.NA`, which (with pandas 3) a plain column of numbers or
+  booleans cannot hold. A copied row now keeps the groups of the row it
+  copies, in their own types, and a synthetic row's groups are missing (a
+  group of whole numbers or booleans that has a synthetic row becomes
+  pandas' nullable "Int64" or "boolean"). Validators and the marginal effects
+  of `regression_table`, which resample in the same way, are fixed too.
+
+### Changes that can change results
+
+* `download` and `load_files` no longer load pickle, joblib, or hdf files,
+  which can run code, unless `trusted` is true.
+* An `experiment` ranks its combinations by their cross-validated score if a
+  validator in each scores the criterion, so that the winner is not chosen by
+  the test rows that its performance is then measured on.
+* A search for parameters after a sampler divides the real rows into folds and
+  resamples only what each fold learns from. Copies of a row could be in
+  both parts of a fold, so the scores were much too high.
+* A missing value of a treatment that is not numbers is an error in DoubleML's
+  and DoWhy's inferers, rather than a row of the control group, and so is a
+  treatment, instrument, or label that is not numbers and does not have two
+  values (except for `potential_outcomes`, which takes several).
+* `auto` techniques and pretests count every training row, and look for
+  missing values in every row, rather than in a sample of 10,000. So
+  `max_rows` applies to large datasets, and `auto_sampler` can choose
+  `random_under`.
+* Fitting a model removes the metrics and the evaluators' tables of the model
+  before it, which were taken for those of the new one.
+* `time_split` and `time_series_split` use the dataset's `order` by default.
+* Rows that share an index label are an error when the data is split or a model
+  is fitted. They were multiplied.
+
+### Fixes
+
+* Queries and expressions cannot use "@" or private attributes, which could run
+  any code.
+* The history leaves out the password and query of a URL.
+* A download of a file that has the name of one from another URL is an error
+  (unless `file_name` is set), rather than the other file. A hidden file beside
+  each download records a hash of its URL.
+* A download is resumed only if the file has not changed, and one that had
+  arrived whole is finished. Downloads of a file at the same time no longer
+  share a partial file, unless they can be resumed.
+* `filter_rows` finds values with spaces or apostrophes (such as "New York").
+* `rename_columns` and `keep_columns` keep the dataset's `order`.
+* `clean_dates` needs a `date_format` for numbers, `clean_booleans` accepts
+  missing whole numbers, and mergers compare large whole numbers exactly.
+* A parameter that looks like a misspelling of one that a tool accepts is
+  logged as a warning.
+* `save_data` replaces the file of an earlier run only once it has saved.
+* `load_chunks` names its column correctly if no row is kept, and a member of
+  a zip archive without an extension can be loaded.
+* `concordance` and `html_to_text` are much faster for many rows and for markup
+  that does not close its tags.
+
 ## 0.10.3
 
 * `gpboost` is a new model, which wraps GPBoost (now in the `boosting`

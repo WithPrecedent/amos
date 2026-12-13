@@ -206,3 +206,4 @@ class TimeSeriesSplit(Validator):
     """
 
     contents: str = 'sklearn.model_selection.TimeSeriesSplit'
+    ordered: ClassVar[bool] = True

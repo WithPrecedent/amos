@@ -89,3 +89,10 @@ def test_test_size_must_be_a_share(size: float) -> None:
     dataset = amos.Dataset(make_numeric(), label = 'target')
     with pytest.raises(ValueError, match = 'between 0 and 1'):
         splitters.TrainTest().apply(dataset, test_size = size)
+
+
+def test_time_split_uses_the_order_of_the_dataset() -> None:
+    data = pd.DataFrame({'x': range(8), 'year': [8, 1, 7, 2, 6, 3, 5, 4]})
+    dataset = amos.Dataset(data, order = 'year')
+    splitters.TimeSplit().apply(dataset, test_size = 0.25)
+    assert sorted(dataset.data.loc[dataset.test, 'year']) == [7, 8]

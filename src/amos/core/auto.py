@@ -224,7 +224,10 @@ class Profile:
     """What the training rows of a dataset are like.
 
     Made by `profile` from the real training rows (not the rows that a
-    sampler made up), or from a random sample of 10,000 of them.
+    sampler made up). `rows`, `missing`, `classes`, `minority`, `balance`,
+    and `ordinal` are always those of every real training row. The rest are
+    slower to find, so they are those of a random sample of 10,000 of the
+    rows if there are more.
 
     Args:
         task: "classify", "regress", or `None` if there is no label.
@@ -359,6 +362,8 @@ def profile(item: base.Dataset) -> Profile:
         The profile of the training rows that a sampler did not make up.
 
     """
+    everything = item.real_train_rows
+    # Only what is slow to find is found from a sample of the rows.
     rows = profiled_rows(item)
     x = item.data.loc[rows, item.features]
     kinds = {column: base._kind_of(x[column]) for column in x.columns}
@@ -372,13 +377,14 @@ def profile(item: base.Dataset) -> Profile:
     continuous = matrix.drop(columns = binary)
     found = Profile(
         task = item.task,
-        rows = len(rows),
+        rows = len(everything),
         features = len(kinds),
         numerics = len(numerics),
         binaries = len(binary),
         categories = len(categories),
         text = len(kinds) - len(numerics) - len(booleans) - len(categories),
-        missing = bool(x.isna().to_numpy().any()),
+        missing = bool(
+            item.data.loc[everything, item.features].isna().to_numpy().any()),
         unscaled = _unscaled(continuous),
         vif = _largest_vif(continuous),
         skewed = _skewed_share(continuous, len(binary)))
@@ -386,7 +392,7 @@ def profile(item: base.Dataset) -> Profile:
         return found
     y = item.y.loc[rows]
     if item.task == 'classify':
-        _profile_classes(found, y)
+        _profile_classes(found, item.y.loc[everything])
     elif item.task == 'regress':
         _profile_errors(found, y, matrix)
     return found
@@ -2091,8 +2097,10 @@ def _profile_counts(
             found.dispersion = float(fit.pearson_chi2 / fit.df_resid)
             means = np.asarray(fit.fittedvalues, dtype = float)
         # A regression that does not converge leaves the simpler estimate.
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception as error:  # noqa: BLE001
+            base.logger.warning(
+                f'the dispersion of the label was estimated without its '
+                f'features, since a Poisson model failed: {error}')
     expected = float(np.mean(np.exp(-means)))
     observed = float(np.mean(labels == 0))
     found.excess_zeros = observed - expected > _ZEROS

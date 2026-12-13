@@ -30,7 +30,9 @@ from ._base import (
     _listed,
     _prepare,
     _quiet,
+    _require_complete,
     _require_treatment,
+    _require_two_levels,
     _require_values,
     _seeded,
     _task,
@@ -120,6 +122,11 @@ class Dowhy(Inferer, abc.ABC):
             raise ValueError(message)
         dowhy = _import_dowhy()
         columns = [treatment, *([instrument] if instrument else [])]
+        for column in columns:
+            if column in item.data.columns:
+                _require_two_levels(item.data[column], self.name)
+        if treatment in item.data.columns:
+            _require_complete(item.data[treatment], self.name)
         frame, label, controls = _prepare(item, columns, self.name)
         if self.binary:
             _require_values(frame[treatment], 2, self.name)

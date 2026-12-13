@@ -40,6 +40,13 @@ class Experiment(chrisjen.Contest):
     to show that a result does not depend on one arbitrary choice of
     preprocessing or model.
 
+    The best of many combinations on the test rows is partly the luckiest,
+    so its score on those rows is too high. If the combinations are
+    cross-validated (with a validator as their last step) by the metric that
+    is the criteria, they are ranked by the mean score of their folds
+    instead, and the winner's score on the test rows is a fair one. See
+    `amos.metrics.Metric.score`.
+
     If the criteria is a `Metric`, its score is also stored in the `metrics`
     of each combination's dataset, so the table shows the real value of the
     metric (not the negated value used to rank metrics for which lower is
@@ -295,8 +302,7 @@ class Experiment(chrisjen.Contest):
             return
         criteria = self.criteria
         if isinstance(criteria, metrics.Metric):
-            sign = 1 if criteria.greater_is_better else -1
-            result.metrics[criteria.name] = sign * self.scores[label]
+            result.metrics[criteria.name] = criteria.measure(result)
         self.outcomes[label] = _outcome(result)
         entries = result.history[self._inherited:]
         skipped = [entry for entry in entries if entry.get('skipped')]

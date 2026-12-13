@@ -7,7 +7,14 @@ import importlib
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import SEED, make_mixed, package_of, requires, techniques
+from conftest import (
+    SEED,
+    make_mixed,
+    make_numeric,
+    package_of,
+    requires,
+    techniques,
+)
 
 import amos
 from amos import models
@@ -447,3 +454,62 @@ def test_lightgbm_is_quiet_unless_asked(classified: amos.Dataset) -> None:
     assert clone(classified.model).get_params()['verbose'] == -1
     models.Lightgbm().apply(classified, n_estimators = 5, verbose = 0)
     assert classified.model.get_params()['verbose'] == 0
+
+
+def test_a_search_does_not_score_copies_of_rows_it_learned_from() -> None:
+    requires('imblearn')
+    rng = np.random.default_rng(SEED)
+    data = pd.DataFrame(rng.normal(size = (300, 4)), columns = list('abcd'))
+    data['y'] = (rng.random(300) < 0.15).astype(int)
+    dataset = amos.Dataset(data, label = 'y', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.RandomOver().apply(dataset)
+    models.DecisionTree().apply(
+        dataset, search = 'grid', max_depth = [2, None])
+    table = dataset.tables['decision_tree_search']
+    assert 'param_max_depth' in table.columns
+    # The label is noise: copies of rows across folds scored it at 0.9.
+    assert table['mean_test_score'].max() < 0.4
+    # The model is still fitted to every training row, with the copies.
+    assert dataset.model.tree_.n_node_samples[0] == len(dataset.train)
+
+
+def test_a_search_after_a_sampler_keeps_labels_and_groups() -> None:
+    requires('imblearn')
+    requires('xgboost')
+    data = make_numeric(rows = 200, weights = [0.75])
+    data['target'] = data['target'].map({0: 'lost', 1: 'won'})
+    dataset = amos.Dataset(data, label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.Smote().apply(dataset)
+    models.Xgboost().apply(
+        dataset, search = 'grid', max_depth = [1, 2], n_estimators = 5)
+    assert dataset.model.estimator.max_depth in {1, 2}
+    assert set(dataset.predictions) <= {'lost', 'won'}
+
+
+def test_a_search_after_a_sampler_does_not_resample_groups() -> None:
+    requires('imblearn')
+    requires('gpboost')
+    data = make_numeric(rows = 300, weights = [0.8])
+    data['judge'] = [f'judge {i % 7}' for i in range(len(data))]
+    dataset = amos.Dataset(
+        data, label = 'target', seed = SEED, groups = ['judge'])
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.RandomOver().apply(dataset)
+    models.Gpboost().apply(
+        dataset, search = 'grid', max_depth = [1, 2], n_estimators = 5)
+    table = dataset.tables['gpboost_search']
+    assert table['mean_test_score'].notna().all()
+
+
+def test_a_search_after_a_sampler_needs_a_model_that_can_be_scored() -> None:
+    requires('imblearn')
+    requires('statsmodels')
+    data = make_numeric(rows = 200, weights = [0.8])
+    dataset = amos.Dataset(data, label = 'target', seed = SEED)
+    amos.splitters.Stratified().apply(dataset)
+    amos.samplers.RandomOver().apply(dataset)
+    with pytest.raises(AttributeError, match = '__sklearn_tags__'):
+        models.LogitSM().apply(
+            dataset, search = 'grid', constant = [True, False])

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pathlib
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -82,10 +84,15 @@ def test_filter_rows_condition_queries() -> None:
     assert query('code', 'in [1, 2]') == '`code` in [1, 2]'
     assert query('flag', 'not 1') == '`flag` != 1'
     assert query('age', '>= 18') == '`age` >= 18'
-    assert query('race', 'W') == '`race` == W'
+    assert query('race', 'W') == "`race` == 'W'"
     assert query('race', ['W', 'B']) == "`race` in ['W', 'B']"
     assert query('count', 2) == '`count` == 2'
-    assert query('index', 'indigo') == '`index` == indigo'
+    assert query('index', 'indigo') == "`index` == 'indigo'"
+    # Values can have spaces and apostrophes, or be a column's name.
+    assert query('state', 'New York') == "`state` == 'New York'"
+    assert query('judge', "not O'Brien") == '`judge` != "O\'Brien"'
+    assert query('first', 'second', ['second']) == '`first` == second'
+    assert query('year', np.int64(1999)) == '`year` == 1999'
 
 
 def test_keep_columns_always_keeps_the_label(mixed: amos.Dataset) -> None:
@@ -170,3 +177,53 @@ def test_cleaners_record_changed_columns(cases: amos.Dataset) -> None:
         assert 'changed' not in cases.history[-1], kind
         pd.testing.assert_frame_equal(cases.data, before)
     assert amos.library.classify('clean_numbers') == 'cleaner'
+
+
+def test_filter_rows_keeps_values_with_spaces_and_apostrophes() -> None:
+    data = pd.DataFrame({
+        'state': ['New York', 'Ohio', 'New York'],
+        'judge': ["O'Brien", "O'Brien", 'Smith']})
+    dataset = amos.Dataset(data)
+    cleaners.FilterRows().apply(dataset, state = 'New York')
+    assert len(dataset.data) == 2
+    cleaners.FilterRows().apply(dataset, judge = "not O'Brien")
+    assert dataset.data['judge'].tolist() == ['Smith']
+
+
+def test_filter_rows_cannot_run_code(tmp_path: pathlib.Path) -> None:
+    mark = tmp_path / 'mark'
+    dataset = amos.Dataset(pd.DataFrame({'email': ['a@b.org', 'c']}))
+    for query in (
+        f"@pd.io.common.os.system('touch {mark}') == 0",
+        'email.__class__ == 0'):
+        with pytest.raises(ValueError, match = 'could run any code'):
+            cleaners.FilterRows().apply(dataset, query = query)
+    assert not mark.exists()
+    cleaners.FilterRows().apply(dataset, query = "email == 'a@b.org'")
+    assert len(dataset.data) == 1
+
+
+def test_the_order_column_is_renamed_and_kept() -> None:
+    data = pd.DataFrame({'a': [1, 2], 'b': [3, 4], 'date': [5, 6]})
+    dataset = amos.Dataset(data, order = 'date')
+    cleaners.RenameColumns().apply(dataset, names = {'date': 'filed'})
+    assert dataset.order == 'filed'
+    assert dataset.features == ['a', 'b']
+    cleaners.KeepColumns().apply(dataset, columns = ['a'])
+    assert list(dataset.data.columns) == ['a', 'filed']
+
+
+def test_clean_dates_needs_the_format_of_numbers() -> None:
+    dataset = amos.Dataset(pd.DataFrame({'year': [1999, 2001]}))
+    with pytest.raises(ValueError, match = 'date_format'):
+        cleaners.CleanDates().apply(dataset, columns = ['year'])
+    cleaners.CleanDates().apply(
+        dataset, columns = ['year'], date_format = '%Y')
+    assert dataset.data['year'].dt.year.tolist() == [1999, 2001]
+
+
+def test_clean_booleans_keeps_missing_whole_numbers() -> None:
+    data = pd.DataFrame({'won': pd.array([1, 0, None], dtype = 'Int64')})
+    dataset = amos.Dataset(data)
+    cleaners.CleanBooleans().apply(dataset, columns = ['won'])
+    assert dataset.data['won'].tolist() == [True, False, pd.NA]

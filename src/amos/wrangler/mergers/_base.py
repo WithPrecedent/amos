@@ -616,6 +616,9 @@ def _same(
             text as the text type of `pandas`. Anything else is not changed.
 
     """
+    if exact and kind == 'numbers' and all(
+        pd.api.types.is_integer_dtype(v.dtype) for v in (first, second)):
+        return first.astype('Int64'), second.astype('Int64')
     if kind == 'numbers' and not (exact and first.dtype == second.dtype):
         return first.astype('float64'), second.astype('float64')
     if kind == 'dates' and first.dt.tz is None and second.dt.tz is None:

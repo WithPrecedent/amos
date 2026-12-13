@@ -117,8 +117,9 @@ class KeepColumns(Cleaner):
             The cleaned dataset.
 
         """
+        kept = [*item.groups, *item._order_column()]
         return super().apply(
-            item, **{'label': item.label, 'groups': item.groups, **kwargs})
+            item, **{'label': item.label, 'groups': kept, **kwargs})
 
 
 @dataclasses.dataclass
@@ -179,5 +180,7 @@ class RenameColumns(Cleaner):
             item.groups = [names.get(g, g) for g in item.groups]
             if item.label in names:
                 item.label = names[item.label]
+        if item.order is not None:
+            item.order = names.get(item.order, item.order)
         item.kinds = {names.get(c, c): k for c, k in item.kinds.items()}
         return super().apply(item, names = names)

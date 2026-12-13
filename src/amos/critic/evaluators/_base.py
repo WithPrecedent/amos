@@ -56,6 +56,9 @@ class Evaluator(base.Operation, base.Visualizer, abc.ABC):
 
     stage_setting: ClassVar[str] = 'visualize_critics'
     model_specific_setting: ClassVar[str] = 'evaluators'
+    # Whether the table describes the dataset's model (rather than only its
+    # data), so that it is removed when another model is fitted.
+    describes_model: ClassVar[bool] = True
 
     """ Required Methods """
 

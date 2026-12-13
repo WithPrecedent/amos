@@ -760,11 +760,18 @@ class Dataset:
     def train_rows(self) -> pd.Index:
         """Returns the index labels of the training rows.
 
+        Raises:
+            ValueError: if the data has not been split, and rows repeat an
+                index label, so that their labels do not say which is which.
+
         Returns:
             The training rows, or every row if the data has not been split.
 
         """
-        return self.data.index if self.train is None else self.train
+        if self.train is not None:
+            return self.train
+        _require_unique_index(self.data)
+        return self.data.index
 
     @property
     def x(self) -> pd.DataFrame:
@@ -799,6 +806,36 @@ class Dataset:
         return labels
 
     """ Public Methods """
+
+    def forget_model(self) -> None:
+        """Removes the results that describe the model, before it is replaced.
+
+        A model is fitted to the dataset in place, so results of the model
+        before it would otherwise be taken for those of the new one: its
+        metrics (such as "cv_accuracy", which a `regression_table` uses if it
+        is there) and the tables and explanations of its evaluators (which
+        plots draw instead of making new ones). Nothing else is removed, such
+        as the tables of describers and inferers, the figures, and the
+        tools that other techniques fitted. If there is no model yet, nothing
+        is removed.
+
+        """
+        if self.model is None:
+            return
+        self.metrics = {}
+        # A plot of SHAP values keeps the explanation without an evaluator.
+        names = {'shap_importance'}
+        for entry in self.history:
+            name = str(entry.get('technique'))
+            try:
+                kind = chrisjen.library.borrow(name)
+            except (KeyError, ValueError):
+                continue
+            if getattr(kind, 'describes_model', False):
+                names.add(name)
+        for name in names:
+            self.tables.pop(name, None)
+            self.fitted.pop(name, None)
 
     def infer_task(self) -> str:
         """Returns the task implied by the type of the label.
@@ -907,7 +944,11 @@ class Dataset:
         labels: integers after the largest current label if the index is made
         of integers, and otherwise "resampled_0", "resampled_1", and so on.
         The first copy of each real row is real. Synthetic rows and any other
-        copies are added to `synthetic`.
+        copies are added to `synthetic`. A copied row keeps the groups of the
+        row it copies, in their own types, and a synthetic row's groups are
+        missing: a group of whole numbers or booleans that has a synthetic
+        row becomes pandas' nullable type ("Int64" or "boolean"), since its
+        own type cannot hold a missing value.
 
         Args:
             x: features of the new training rows.
@@ -928,13 +969,9 @@ class Dataset:
             training = self.data.loc[self.train_rows, kept]
             positions = np.full(len(rows), -1) if origins is None else (
                 np.asarray(origins))
-            copied = positions >= 0
             for column in kept:
-                values = pd.Series(
-                    pd.NA, index = rows.index, dtype = training[column].dtype)
-                values[copied] = training[column].to_numpy()[
-                    positions[copied]]
-                rows[column] = values
+                rows[column] = _copied_groups(
+                    training[column], positions, rows.index)
         rows.index = self._new_labels(len(rows))
         rows = rows[self.data.columns]
         test = self.data.loc[self.test_rows] if self.is_split else None
@@ -950,9 +987,11 @@ class Dataset:
             test: index labels of the test rows.
 
         Raises:
-            ValueError: if a row is in both sets or a label is not in the data.
+            ValueError: if a row is in both sets, a label is not in the data,
+                or rows of the data repeat an index label.
 
         """
+        _require_unique_index(self.data)
         training, testing = pd.Index(train), pd.Index(test)
         if len(training.intersection(testing)) > 0:
             message = 'a row cannot be in both the training and test sets'
@@ -1368,6 +1407,8 @@ class Operation(chrisjen.Technique, abc.ABC):
         built = utilities.import_tool(source)
         parameters = self._prepare(item, dict(parameters))
         accepted = utilities.accepted_parameters(built, parameters)
+        utilities.warn_of_misspellings(
+            built, parameters, {**accepted, **(known or {})}, self.name)
         if (
             item.seed is not None
             and 'random_state' not in accepted
@@ -1663,6 +1704,42 @@ def _change_columns(
     return item
 
 
+def _copied_groups(
+    column: pd.Series,
+    positions: np.ndarray,
+    index: pd.Index) -> pd.Series:
+    """Returns the values of a group for resampled rows.
+
+    Args:
+        column: the group's values in the training rows before resampling.
+        positions: for each resampled row, the position in `column` of the
+            row it copies, or -1 for a synthetic row.
+        index: the index labels of the resampled rows.
+
+    Returns:
+        The value of the copied row for each copy, in the column's own type,
+            and a missing value for each synthetic row. If there is a
+            synthetic row, a column of whole numbers or booleans (whose type
+            cannot hold a missing value) becomes pandas' nullable type
+            ("Int64", "UInt8", "boolean", and so on).
+
+    """
+    copied = positions >= 0
+    values = column.iloc[np.where(copied, positions, 0)].set_axis(index)
+    if copied.all():
+        return values
+    dtype = values.dtype
+    if isinstance(dtype, np.dtype) and dtype.kind == 'b':
+        values = values.astype('boolean')
+    elif isinstance(dtype, np.dtype) and dtype.kind in 'iu':
+        name = dtype.name
+        nullable = (
+            f'U{name[1:].capitalize()}' if dtype.kind == 'u'
+            else name.capitalize())
+        values = values.astype(pd.api.types.pandas_dtype(nullable))
+    return values.mask(~copied)
+
+
 def _made_up(
     origins: Sequence[int] | np.ndarray | None,
     made_up: np.ndarray,
@@ -1692,6 +1769,28 @@ def _made_up(
     first = np.zeros(count, dtype = bool)
     first[np.unique(positions, return_index = True)[1]] = True
     return ~(real & first)
+
+
+def _require_unique_index(data: pd.DataFrame) -> None:
+    """Raises an error if rows of the data repeat an index label.
+
+    Rows are found by their labels once they are divided into training and
+    test rows, so a label that two rows share would find both of them each
+    time.
+
+    Args:
+        data: the data.
+
+    Raises:
+        ValueError: if an index label is repeated.
+
+    """
+    if not data.index.is_unique:
+        message = (
+            f'{int(data.index.duplicated().sum())} rows repeat the index label '
+            f'of another row, and amos finds rows by their labels: use '
+            f'data.reset_index(drop = True) first')
+        raise ValueError(message)
 
 
 def _validate_use_gpu(value: Any) -> bool:

@@ -69,8 +69,10 @@ class CleanBooleans(Cleaner):
             if pd.api.types.is_bool_dtype(values.dtype):
                 continue
             if pd.api.types.is_numeric_dtype(values.dtype):
-                true = (values == 1).to_numpy(dtype = bool)
-                false = (values == 0).to_numpy(dtype = bool)
+                true = (values == 1).fillna(value = False).to_numpy(
+                    dtype = bool)
+                false = (values == 0).fillna(value = False).to_numpy(
+                    dtype = bool)
             else:
                 words = values.astype('str').str.strip().str.lower()
                 true = words.isin(trues).to_numpy(dtype = bool)
@@ -112,10 +114,16 @@ class CleanDates(Cleaner):
                 `strftime` (such as "%m/%d/%Y"), or "mixed" to find the
                 format of each date separately (which is slower). Defaults to
                 `None`, in which case `pandas` finds the format from the first
-                date and uses it for all of them.
+                date and uses it for all of them. A column of numbers needs
+                it (such as "%Y" for years or "%Y%m%d").
             dayfirst: whether the day comes before the month in dates such as
                 "01/02/2020". Defaults to `False`.
             **kwargs: not used.
+
+        Raises:
+            ValueError: if a column holds numbers and there is no
+                `date_format`, since `pandas` would take the numbers for
+                nanoseconds since 1970.
 
         Returns:
             The data, with dates.
@@ -125,6 +133,13 @@ class CleanDates(Cleaner):
             values = data[column]
             if isinstance(values.dtype, pd.CategoricalDtype):
                 values = values.astype('str')
+            if pd.api.types.is_numeric_dtype(values.dtype):
+                if date_format is None:
+                    message = (
+                        f'{column!r} holds numbers, not text: set '
+                        f'"date_format" (such as "%Y" for years)')
+                    raise ValueError(message)
+                values = values.astype('Int64').astype('str')
             data[column] = pd.to_datetime(
                 values,
                 errors = 'coerce',

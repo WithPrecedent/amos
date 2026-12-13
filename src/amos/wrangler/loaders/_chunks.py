@@ -43,6 +43,7 @@ from collections.abc import (
 )
 from typing import IO, Any, cast
 
+import camina
 import indexed_bzip2  # type: ignore[import-not-found]
 import numpy as np
 import pandas as pd
@@ -50,7 +51,7 @@ import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.compute as pc  # type: ignore[import-untyped]
 from pyarrow import csv as arrow_csv
 
-from ...core import options
+from ...core import options, utilities
 from . import _web
 from ._base import Loader, _find
 
@@ -120,8 +121,9 @@ class LoadChunks(Loader):
             refresh: whether to download a URL's file again even if it was
                 downloaded before. Defaults to `False`.
             resume: whether to continue a download that stopped instead of
-                starting over. Defaults to `True`, since the files that need
-                this loader take a long time to download.
+                starting over, if the server says which version of the file
+                it sends (see `download_file`). Defaults to `True`, since the
+                files that need this loader take a long time to download.
             timeout: seconds to wait for the server of a URL to answer.
                 Defaults to `None`, which uses `options._DOWNLOAD_TIMEOUT`.
             session: an object with a `get` method like a `requests.Session`.
@@ -153,7 +155,8 @@ class LoadChunks(Loader):
                     refresh = refresh,
                     timeout = timeout,
                     session = session,
-                    resume = resume)
+                    resume = resume,
+                    same_source = file_name is None)
         else:
             target = _find(pathlib.Path(text).expanduser(), folder)
         frames: list[pd.DataFrame] = []
@@ -168,7 +171,8 @@ class LoadChunks(Loader):
                 frames.append(frame)
                 count += len(frame)
         if not frames:
-            return pd.DataFrame(columns = list(kwargs.get('columns') or []))
+            return pd.DataFrame(
+                columns = camina.listify(kwargs.get('columns')), dtype = 'str')
         return pd.concat(frames, ignore_index = True)
 
 
@@ -553,11 +557,16 @@ def _where(
         where: an expression for `DataFrame.query`, or a function that
             returns a boolean value for each row.
 
+    Raises:
+        ValueError: if the expression uses "@" or a private attribute (see
+            `utilities.check_expression`).
+
     Returns:
         The rows that are kept.
 
     """
     if isinstance(where, str):
+        utilities.check_expression(where)
         return frame.query(where)
     # A missing value (such as a comparison with missing text) keeps no row.
     found = pd.Series(where(frame)).fillna(value = False)

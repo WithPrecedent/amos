@@ -12,6 +12,7 @@ from conftest import SEED, package_of, requires, techniques
 
 import amos
 from amos import inferers
+from amos.critic.inferers import _base as inferers_base
 
 FAST = {'outcome_model': 'linear', 'treatment_model': 'logit', 'n_folds': 3}
 COLUMNS = [
@@ -606,3 +607,46 @@ def test_time_series_need_no_missing_values() -> None:
     series = amos.Dataset(data, label = 'backlog', seed = SEED)
     with pytest.raises(ValueError, match = 'missing'):
         inferers.PCMCI().apply(series, max_lag = 2)
+
+
+def _arms(*names: str, rows: int = 300) -> pd.DataFrame:
+    """Returns data whose treatment is the name of an arm."""
+    rng = np.random.default_rng(SEED)
+    arms = pd.Series(rng.choice(names, rows))
+    return pd.DataFrame({
+        'x': rng.normal(size = rows),
+        'arm': arms,
+        'y': (arms == names[-1]) * 2.0 + rng.normal(size = rows)})
+
+
+def test_a_row_without_a_treatment_is_not_a_control() -> None:
+    values = pd.Series(['control', 'treated', None])
+    numbers = inferers_base._numbers(values)
+    assert numbers.tolist()[:2] == [0.0, 1.0]
+    assert np.isnan(numbers.iloc[2])
+
+
+@pytest.mark.parametrize(
+    ('package', 'kind'),
+    [('doubleml', 'PartiallyLinear'), ('dowhy', 'RegressionAdjustment')])
+def test_inferers_explain_treatments_that_they_cannot_number(
+    package: str,
+    kind: str) -> None:
+    requires(package)
+    inferer = getattr(amos.inferers, kind)
+    data = _arms('control', 'treated')
+    data.loc[:9, 'arm'] = None
+    with pytest.raises(ValueError, match = '10 rows have no value'):
+        inferer().apply(amos.Dataset(data, label = 'y'), treatment = 'arm')
+    data = _arms('control', 'drug a', 'drug b')
+    with pytest.raises(ValueError, match = 'has two values'):
+        inferer().apply(amos.Dataset(data, label = 'y'), treatment = 'arm')
+
+
+def test_potential_outcomes_takes_several_named_arms() -> None:
+    requires('doubleml')
+    dataset = amos.Dataset(
+        _arms('control', 'drug a', 'drug b'), label = 'y', seed = SEED)
+    amos.inferers.PotentialOutcomes().apply(dataset, treatment = 'arm')
+    table = dataset.tables['potential_outcomes']
+    assert list(table.index) == ['drug a vs control', 'drug b vs control']

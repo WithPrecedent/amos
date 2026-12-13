@@ -24,6 +24,7 @@ import nagata
 import pandas as pd
 
 from ...core import base, clerks, options, utilities
+from . import _web
 
 if TYPE_CHECKING:
     import chrisjen
@@ -33,6 +34,9 @@ if TYPE_CHECKING:
 # skipped when the format of a file is found from its name.
 _COMPRESSIONS: frozenset[str] = frozenset({
     'bz2', 'gz', 'tar', 'xz', 'zip', 'zst'})
+# Formats of the clerk whose files can hold code that runs when they are
+# loaded.
+_CODE_FORMATS: frozenset[str] = frozenset({'hdf', 'joblib', 'pickle'})
 # Formats of the clerk that are read as plain text, in UTF-8 unless an
 # "encoding" is given.
 _TEXT_FORMATS: frozenset[str] = frozenset({'text'})
@@ -172,7 +176,10 @@ class Loader(base.Operation, abc.ABC):
         loaded.history = [*item.history, *saved]
         rows, columns = loaded.data.shape
         loaded.record(
-            self.name, source = str(source), rows = rows, columns = columns)
+            self.name,
+            source = _web._redacted(str(source)),
+            rows = rows,
+            columns = columns)
         return loaded
 
     def read(
@@ -181,6 +188,7 @@ class Loader(base.Operation, abc.ABC):
         *,
         file_format: str | None = None,
         member: str | None = None,
+        trusted: bool = True,
         **kwargs: Any) -> Any:
         """Loads the file at `path` with the clerk.
 
@@ -201,10 +209,16 @@ class Loader(base.Operation, abc.ABC):
             member: the file to load from a zip archive, which is extracted
                 to a folder named for the archive. Defaults to `None`, which
                 loads `path` itself.
+            trusted: whether a file that can run code when it is loaded (in
+                the "pickle", "joblib", or "hdf" format) may be. Defaults to
+                `True`, since the file was named by whoever loads it. The
+                loaders that do not name each file (`download` and
+                `load_files`) pass `False` unless they are told otherwise.
             **kwargs: parameters for the reader.
 
         Raises:
-            ValueError: if the format of the file is not known.
+            ValueError: if the format of the file is not known, or it can run
+                code and is not `trusted`.
 
         Returns:
             The loaded data.
@@ -221,6 +235,12 @@ class Loader(base.Operation, abc.ABC):
                 f'{name!r} is not a format that the clerk knows: use one of '
                 f'{sorted(map(str, formats))}'
             )
+            raise ValueError(message)
+        if name in _CODE_FORMATS and not trusted:
+            message = (
+                f'{found.name!r} is a {name} file, which can run code when it '
+                f'is loaded: set "trusted" to true only if you trust its '
+                f'source')
             raise ValueError(message)
         kind = formats[name]
         parameters = utilities.accepted_parameters(
@@ -295,7 +315,10 @@ def _extract(archive: pathlib.Path, member: str) -> pathlib.Path:
         if member not in names:
             message = f'{member!r} is not in {archive.name!r}, which has {names}'
             raise KeyError(message)
-        return pathlib.Path(opened.extract(member, archive.with_suffix('')))
+        folder = (
+            archive.with_suffix('') if archive.suffix
+            else archive.with_name(f'{archive.name}_files'))
+        return pathlib.Path(opened.extract(member, folder))
 
 
 def _find(path: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:

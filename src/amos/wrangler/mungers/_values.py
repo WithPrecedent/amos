@@ -166,13 +166,15 @@ class DeriveColumns(Munger):
 
         Raises:
             ValueError: if an expression is an assignment (such as "a = b"),
-                rather than an expression.
+                rather than an expression, or uses "@" or a private
+                attribute (see `utilities.check_expression`).
 
         Returns:
             The data, with the new columns.
 
         """
         for name, expression in {**dict(expressions or {}), **named}.items():
+            utilities.check_expression(str(expression))
             values = data.eval(
                 utilities.quote_bare_values(str(expression), data))
             if isinstance(values, pd.DataFrame):

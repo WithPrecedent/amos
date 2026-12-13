@@ -1187,10 +1187,12 @@ def _marginal_effects(
     """
     # The validators module imports this one, so it is imported when used.
     from ...analyst import validators  # noqa: PLC0415
+    from ...analyst.validators._base import _resampled  # noqa: PLC0415
     clone = importlib.import_module('sklearn.base').clone
     stats = importlib.import_module('scipy.stats')
     rows = item.real_train_rows
     columns = validators._columns(model, item)
+    features = validators._features(model, item)
     x = item.data.loc[rows, columns].reset_index(drop = True)
     y = item.y.loc[rows].reset_index(drop = True)
     moves = _moves(x, _movable(model, item, columns), step, sets)
@@ -1207,7 +1209,8 @@ def _marginal_effects(
             y_draw = y.iloc[positions].reset_index(drop = True)
             x_learn, y_learn = x_draw, y_draw
             for sampler in samplers:
-                x_learn, y_learn = clone(sampler).fit_resample(x_learn, y_learn)
+                x_learn, y_learn = _resampled(
+                    clone(sampler), x_learn, y_learn, features)
             estimator = clone(model).fit(x_learn, y_learn)
             effects = _effects(estimator, x_draw, moves, item.task)
             draws.append(effects.reindex(estimates.index).to_numpy())
