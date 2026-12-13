@@ -711,7 +711,10 @@ condition (and the `query`, if there is one). In the conditions and in the
 expressions of `derive_columns`, a word that is not a column is a value, so
 text needs no quotes: "offender_race == B" is "offender_race == 'B'". If a
 word is both a column and a value of the column it is compared to, it raises
-an error; put the value in quotes or the column in backticks.
+an error; put the value in quotes or the column in backticks. In a condition, a
+value of several words (or a date) needs no quotes either ("state = New York",
+"state = in [New York, Ohio]", or "filed = >= 2001-12-31"), but in a `query` or
+an expression it does.
 
 The label can be a column that the wrangler makes. Until a technique makes
 it, the label is pending: the dataset keeps its name, and its task is
@@ -1240,9 +1243,10 @@ Every model accepts these parameters:
 | `search` | "grid", "random", or "optuna". Without it, lists are passed to the model as they are. |
 | `cv` | Number of cross-validation folds. Defaults to 5. If the dataset has groups, each fold keeps the rows of every group of its first group column together. |
 | `n_iter` | Number of combinations to try in a random or Optuna search. Defaults to 10. |
-| `scoring` | The scikit-learn scorer to compare with, such as "roc_auc". Defaults to "matthews_corrcoef" (the Matthews correlation coefficient) for a classifier and "r2" for a regression. |
+| `scoring` | The scikit-learn scorer to compare with, such as "roc_auc". Defaults to "matthews_corrcoef" (the Matthews correlation coefficient) for a classifier and "r2" for a regression. `cox` uses its concordance index, which takes account of censored rows. |
 
-With a search, every parameter given as a list is searched. In a random or
+With a search, every parameter given as a list is searched, except those that
+name columns (such as the "fixed_effects" of `fixest`). In a random or
 Optuna search, a list of two numbers is a range (whole numbers are drawn from
 it, inclusive; other numbers are drawn from between them). An Optuna search
 chooses each combination to try from the results of the ones before, so it

@@ -26,7 +26,7 @@ import camina
 import numpy as np
 import pandas as pd
 
-from ...core import utilities
+from ...core import metrics, utilities
 
 # What each kind of `Statsmodel` predicts: "values" (numbers), "counts" (whole
 # numbers of 0 or more), "binary" (one of two classes), or "classes" (one of
@@ -180,6 +180,11 @@ class Statsmodel:
         return np.asarray(params.reindex(names))
 
     @property
+    def is_classifier(self) -> bool:
+        """Returns whether the model predicts classes rather than values."""
+        return self.output in {'binary', 'classes'}
+
+    @property
     def output(self) -> str:
         """Returns what the model predicts.
 
@@ -222,7 +227,22 @@ class Statsmodel:
                 'ordinal_regression'
             )
             raise AttributeError(message)
-        return self._probabilities
+
+        # scikit-learn reads the name of the function to know that it returns
+        # a column for each class, so `_probabilities` cannot be returned.
+        def predict_proba(x: pd.DataFrame) -> np.ndarray:
+            """Returns the probability of each class for each row of `x`.
+
+            Args:
+                x: the same columns as the model was fitted to.
+
+            Returns:
+                One column for each class, in the order of `classes_`.
+
+            """
+            return self._probabilities(x)
+
+        return predict_proba
 
     """ Public Methods """
 
@@ -341,6 +361,19 @@ class Statsmodel:
             chosen = np.argmax(self._probabilities(x), axis = 1)
             return np.asarray(self.classes_[chosen])
         return self._mean(x)
+
+    def score(self, x: pd.DataFrame, y: pd.Series) -> float:
+        """Returns the accuracy of a classifier or the R² of a regression.
+
+        Args:
+            x: the same columns as the model was fitted to.
+            y: labels.
+
+        Returns:
+            The score, as scikit-learn's classifiers and regressors score.
+
+        """
+        return _score(self.predict(x), y, classify = self.is_classifier)
 
     def set_params(self, **parameters: Any) -> Statsmodel:
         """Sets parameters, as scikit-learn expects.
@@ -639,6 +672,17 @@ class Statsmodel:
             return f'{self.family} {self.kind}'
         return self.kind
 
+    """ Dunder Methods """
+
+    def __sklearn_tags__(self) -> Any:
+        """Returns the tags that scikit-learn reads to score the model.
+
+        Returns:
+            The tags of a classifier or a regressor.
+
+        """
+        return _estimator_tags(classify = self.is_classifier)
+
 
 @dataclasses.dataclass
 class FixedEffects:
@@ -834,6 +878,19 @@ class FixedEffects:
         values = self._response(x)
         return np.column_stack([1 - values, values])
 
+    def score(self, x: pd.DataFrame, y: pd.Series) -> float:
+        """Returns the accuracy of a classifier or the R² of a regression.
+
+        Args:
+            x: the same columns as the model was fitted to.
+            y: labels.
+
+        Returns:
+            The score, as scikit-learn's classifiers and regressors score.
+
+        """
+        return _score(self.predict(x), y, classify = self.is_binary)
+
     def set_params(self, **parameters: Any) -> FixedEffects:
         """Sets parameters, as scikit-learn expects.
 
@@ -960,6 +1017,17 @@ class FixedEffects:
 
         """
         return [f'amos_x{n}' for n in range(len(self.feature_names_in_))]
+
+    """ Dunder Methods """
+
+    def __sklearn_tags__(self) -> Any:
+        """Returns the tags that scikit-learn reads to score the model.
+
+        Returns:
+            The tags of a classifier or a regressor.
+
+        """
+        return _estimator_tags(classify = self.is_binary)
 
 
 @dataclasses.dataclass
@@ -1100,6 +1168,23 @@ class ProportionalHazards:
         survival = np.exp(-np.outer(risks, np.concatenate([[0.0], hazards])))
         return survival @ widths
 
+    def score(self, x: pd.DataFrame, y: pd.Series) -> float:
+        """Returns the concordance index of the predicted times.
+
+        Args:
+            x: the same columns as the model was fitted to, with the event
+                column, if there is one.
+            y: the time until the event or until the row was censored.
+
+        Returns:
+            The share of the pairs of rows that can be compared whose times
+                are predicted in the right order (see
+                `amos.metrics.concordance_index`).
+
+        """
+        happened = None if self.event is None else x[self.event].astype(int)
+        return metrics.concordance_index(y, self.predict(x), happened)
+
     def set_params(self, **parameters: Any) -> ProportionalHazards:
         """Sets parameters, as scikit-learn expects.
 
@@ -1127,6 +1212,17 @@ class ProportionalHazards:
 
         """
         return x.drop(columns = [c for c in [self.event] if c in x.columns])
+
+    """ Dunder Methods """
+
+    def __sklearn_tags__(self) -> Any:
+        """Returns the tags that scikit-learn reads to score the model.
+
+        Returns:
+            The tags of a classifier or a regressor.
+
+        """
+        return _estimator_tags(classify = False)
 
 
 # The likelihoods of GPBoost that classify two classes. The others regress.
@@ -2342,10 +2438,10 @@ def _score(predicted: np.ndarray, y: Any, *, classify: bool) -> float:
         The score, as scikit-learn's classifiers and regressors score.
 
     """
-    metrics = importlib.import_module('sklearn.metrics')
+    scores = importlib.import_module('sklearn.metrics')
     if classify:
-        return float(metrics.accuracy_score(y, predicted))
-    return float(metrics.r2_score(y, predicted))
+        return float(scores.accuracy_score(y, predicted))
+    return float(scores.r2_score(y, predicted))
 
 
 def _statsmodels_class(module: Any, name: str) -> type:

@@ -68,6 +68,9 @@ _SEARCHES: frozenset[str] = frozenset({'grid', 'optuna', 'random'})
 _BARE_WORD: re.Pattern[str] = re.compile(
     r"'(?:[^'\\]|\\.)*'|" + r'"(?:[^"\\]|\\.)*"|`[^`]*`'
     r'|(?<![\w.@])(?P<word>[A-Za-z_]\w*)\b(?!\s*[(.])(?!\s*=(?!=))')
+# A word, number, or text in quotes that follows a word with only spaces
+# between them.
+_NEXT_VALUE: re.Pattern[str] = re.compile(r'\s+([\w\'"]+)')
 # The name of the package at the start of a requirement (such as
 # "scikit-learn>=1.5") and the extra in its marker (such as
 # "; extra == 'sampling'").
@@ -420,7 +423,9 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
     Raises:
         ValueError: if a word after "==" or "!=" is a column, and the column
             before the operator has that word as one of its values, so it is
-            not clear whether the word is a column or a value.
+            not clear whether the word is a column or a value. Also if two
+            words follow each other (as in "state == New York"), since Python
+            would join them into one ("NewYork").
 
     Returns:
         `expression`, with quotes around the words that are values.
@@ -436,7 +441,7 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
 
         Raises:
             ValueError: if the word is both a column and a value of the
-                column that it is compared to.
+                column that it is compared to, or another value follows it.
 
         Returns:
             The text, quoted if it is a word that is not a column or name.
@@ -446,6 +451,12 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
         if word is None or keyword.iskeyword(word):
             return match.group(0)
         if word not in columns:
+            after = _NEXT_VALUE.match(expression, match.end())
+            if after is not None and not keyword.iskeyword(after.group(1)):
+                message = (
+                    f'{word} {after.group(1)} in {expression!r} is more than '
+                    f'one word: put the whole value in quotes')
+                raise ValueError(message)
             return repr(word)
         compared = _COMPARED_COLUMN.search(expression[:match.start()])
         if compared is not None:

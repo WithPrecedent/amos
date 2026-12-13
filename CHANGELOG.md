@@ -41,6 +41,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixes
 
+* The models that wrap statsmodels (such as `logit_sm`, `gee`, and `ols`),
+  `cox`, and `fixest` can be searched for parameters, which raised an error.
+  `cox` is compared by its concordance index unless "scoring" is set, and a list
+  of columns (such as the "fixed_effects" of `fixest`) is one value rather than
+  several to try. `auto_evaluator` can now also choose
+  `permutation_importance` for them.
 * Queries and expressions cannot use "@" or private attributes, which could run
   any code.
 * The history leaves out the password and query of a URL.
@@ -50,7 +56,10 @@ All notable changes to this project will be documented in this file.
 * A download is resumed only if the file has not changed, and one that had
   arrived whole is finished. Downloads of a file at the same time no longer
   share a partial file, unless they can be resumed.
-* `filter_rows` finds values with spaces or apostrophes (such as "New York").
+* `filter_rows` finds values with spaces, apostrophes, or dashes (such as "New
+  York" or an unquoted date), alone, after an operator, or in a list. In a
+  `query` or an expression of `derive_columns`, two words together that are not
+  in quotes are an error, rather than one value that no row has.
 * `rename_columns` and `keep_columns` keep the dataset's `order`.
 * `clean_dates` needs a `date_format` for numbers, `clean_booleans` accepts
   missing whole numbers, and mergers compare large whole numbers exactly.

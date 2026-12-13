@@ -227,3 +227,52 @@ def test_clean_booleans_keeps_missing_whole_numbers() -> None:
     dataset = amos.Dataset(data)
     cleaners.CleanBooleans().apply(dataset, columns = ['won'])
     assert dataset.data['won'].tolist() == [True, False, pd.NA]
+
+
+@pytest.mark.parametrize(('condition', 'expected'), [
+    ('== New York', "== 'New York'"),
+    ("!= O'Brien", '!= "O\'Brien"'),
+    ('== Research and Development', "== 'Research and Development'"),
+    ('== Smith-Jones', "== 'Smith-Jones'"),
+    ('== St. Louis', "== 'St. Louis'"),
+    ('>= 2001-12-31', ">= '2001-12-31'"),
+    ('in [New York, Ohio]', "in ['New York', 'Ohio']"),
+    ("not in ['New York', O'Brien]", 'not in [\'New York\', "O\'Brien"]'),
+    ('in [1, 2]', 'in [1, 2]'),
+    # Expressions are not changed.
+    ('== age * 2', '== age * 2'),
+    ('== `first name`', '== `first name`'),
+    ('== B or race == W', '== B or race == W'),
+    ("== 'New York'", "== 'New York'"),
+    ('> 5 and age < 9', '> 5 and age < 9'),
+    ('== abs(age)', '== abs(age)'),
+    ('> -1', '> -1')])
+def test_conditions_quote_values_after_an_operator(
+    condition: str,
+    expected: str) -> None:
+    columns = ['age', 'race', 'first name']
+    assert _rows._condition_query(
+        'state', condition, columns) == f'`state` {expected}'
+
+
+def test_filter_rows_compares_values_of_several_words() -> None:
+    data = pd.DataFrame({
+        'state': ['New York', 'Ohio', 'New York', 'Utah'],
+        'filed': ['2001-01-31', '2002-01-31', '2003-01-31', '2004-01-31']})
+
+    def kept(**conditions: str) -> list[int]:
+        """Returns the rows that meet the conditions."""
+        dataset = amos.Dataset(data.copy())
+        cleaners.FilterRows().apply(dataset, **conditions)
+        return dataset.data.index.tolist()
+
+    assert kept(state = '== New York') == [0, 2]
+    assert kept(state = '!= New York') == [1, 3]
+    assert kept(state = 'in [New York, Utah]') == [0, 2, 3]
+    assert kept(state = 'not in [New York, Utah]') == [1]
+    assert kept(state = '== New York', filed = '> 2002-12-31') == [2]
+
+
+def test_a_list_with_an_unclear_value_is_an_error() -> None:
+    with pytest.raises(ValueError, match = 'in quotes'):
+        _rows._condition_query('name', "in ['Doe, Jane', New York]")

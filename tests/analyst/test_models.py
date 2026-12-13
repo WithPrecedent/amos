@@ -503,9 +503,11 @@ def test_a_search_after_a_sampler_does_not_resample_groups() -> None:
     assert table['mean_test_score'].notna().all()
 
 
-def test_a_search_after_a_sampler_needs_a_model_that_can_be_scored() -> None:
+def test_a_search_after_a_sampler_needs_a_model_that_can_be_scored(
+    monkeypatch: pytest.MonkeyPatch) -> None:
     requires('imblearn')
     requires('statsmodels')
+    monkeypatch.delattr(models.Statsmodel, '__sklearn_tags__')
     data = make_numeric(rows = 200, weights = [0.8])
     dataset = amos.Dataset(data, label = 'target', seed = SEED)
     amos.splitters.Stratified().apply(dataset)
@@ -513,3 +515,23 @@ def test_a_search_after_a_sampler_needs_a_model_that_can_be_scored() -> None:
     with pytest.raises(AttributeError, match = '__sklearn_tags__'):
         models.LogitSM().apply(
             dataset, search = 'grid', constant = [True, False])
+
+
+def test_a_search_keeps_a_list_of_columns_together() -> None:
+    requires('pyfixest')
+    data = make_numeric(rows = 300)
+    data['court'] = [f'court {i % 5}' for i in range(len(data))]
+    data['year'] = [2000 + i % 3 for i in range(len(data))]
+    dataset = amos.Dataset(
+        data, label = 'target', seed = SEED, groups = ['court', 'year'])
+    amos.splitters.TrainTest().apply(dataset)
+    models.Fixest().apply(
+        dataset,
+        search = 'grid',
+        fixed_effects = ['court', 'year'],
+        family = ['logit', 'probit'])
+    table = dataset.tables['fixest_search']
+    assert sorted(table['param_family']) == ['logit', 'probit']
+    assert 'param_fixed_effects' not in table.columns
+    assert list(dataset.model.fixed_effects) == ['court', 'year']
+    assert table['mean_test_score'].notna().all()

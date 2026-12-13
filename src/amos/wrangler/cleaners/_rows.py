@@ -7,6 +7,8 @@ Contents:
     DropMissing: removes rows with missing values.
     FilterRows: keeps the rows that match a query, or a condition for each
         column.
+    _VALUE: a condition that compares a column to a value that may need
+        quotes.
 
 """
 
@@ -27,6 +29,11 @@ from ._base import Cleaner
 # The start of a condition of `filter_rows` that compares a column to a value:
 # an operator, or "in" or "not in" as words.
 _COMPARISON: re.Pattern[str] = re.compile(r'(==|!=|<=|>=|<|>|in\b|not\s+in\b)')
+
+# A condition that compares a column to a value that may need quotes.
+_VALUE: re.Pattern[str] = re.compile(
+    r'(?P<operator>==|!=|<=|>=|<|>|in\b|not\s+in\b)\s*(?P<value>.*)',
+    re.DOTALL)
 
 
 @dataclasses.dataclass
@@ -105,8 +112,9 @@ class FilterRows(Cleaner):
     comparison ("==", "!=", "<", "<=", ">", ">=", "in", or "not in"); "not"
     and a value (as in "not 1") means "!="; a list means "in"; and a value
     alone means "==". Words that are not columns are values, so they need no
-    quotes (see `utilities.quote_bare_values`). The rows kept match the query
-    and every condition.
+    quotes (see `utilities.quote_bare_values`), and in a condition neither do
+    values of several words ("New York" or "!= New York"). The rows kept match
+    the query and every condition.
 
     Wraps:
         [`pandas.DataFrame.query`](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.query.html)
@@ -186,10 +194,91 @@ def _condition_query(
         return f'{name} == {condition!r}'
     text = condition.strip()
     if _COMPARISON.match(text):
-        return f'{name} {text}'
+        return f'{name} {_comparison(text, columns)}'
     if text.startswith('not '):
         return f'{name} != {_literal(text[4:].strip(), columns)}'
     return f'{name} == {_literal(text, columns)}'
+
+
+def _comparison(text: str, columns: Collection[Any]) -> str:
+    """Returns a condition that starts with a comparison as a query writes it.
+
+    A value after an operator, or in a list after "in" or "not in", may have
+    spaces, apostrophes, or other characters that a query would read as
+    something else (such as the dashes of a date), so it is put in quotes
+    unless it is an expression.
+
+    Args:
+        text: the condition, such as "== New York", "> 5", or "in [Ohio, New
+            York]".
+        columns: the columns of the data.
+
+    Raises:
+        ValueError: if a value in a list has a comma inside of quotes, and
+            another value of the list is not in quotes.
+
+    Returns:
+        The condition, with its values in quotes.
+
+    """
+    match = _VALUE.match(text)
+    if match is None or _is_expression(match.group('value'), columns):
+        return text
+    operator, value = match.group('operator'), match.group('value')
+    if not operator.endswith('in'):
+        return f'{operator} {_literal(value, columns)}'
+    if not (value.startswith('[') and value.endswith(']')):
+        return text
+    items = [item.strip() for item in value[1:-1].split(',')]
+    items = [item for item in items if item]
+    if any(i[0] in '"\'' and not (i[1:] and i[-1] == i[0]) for i in items):
+        message = f'put each value of {value} in quotes'
+        raise ValueError(message)
+    listed = ', '.join(
+        item if item[0] in '"\'' else _literal(item, columns)
+        for item in items)
+    return f'{operator} [{listed}]'
+
+
+def _is_expression(text: str, columns: Collection[Any]) -> bool:
+    """Returns whether the text after a comparison is an expression.
+
+    "age * 2" (if "age" is a column), "B or race == W", and "['a', 'b']" are
+    expressions, but "New York" is not one that can be read, and "Research
+    and Development" or "Smith-Jones" would do something with words that are
+    not columns, and "2001-12-31" would subtract numbers, so they are values.
+
+    Args:
+        text: the text after the comparison.
+        columns: the columns of the data.
+
+    Returns:
+        Whether it can be read as an expression in which each word that is
+            not a column is only compared with something or in a list, and
+            arithmetic is done with a column.
+
+    """
+    # A name in backticks is always a column.
+    plain = re.sub(r'`[^`]*`', '_column', text)
+    known = {'_column', *(str(c) for c in columns)}
+    try:
+        tree = ast.parse(f'_column == {plain}', mode = 'eval')
+    except (SyntaxError, ValueError):
+        return False
+    body = tree.body
+    for parent in ast.walk(tree):
+        if isinstance(parent, ast.BinOp) and not any(
+            isinstance(node, ast.Name) for node in ast.walk(parent)):
+            return False
+        for child in ast.iter_child_nodes(parent):
+            if not isinstance(child, ast.Name) or child.id in known:
+                continue
+            called = isinstance(parent, ast.Call) and child is parent.func
+            listed = isinstance(
+                parent, ast.List | ast.Set | ast.Tuple) and parent is not body
+            if not (called or listed or isinstance(parent, ast.Compare)):
+                return False
+    return True
 
 
 def _literal(text: str, columns: Collection[Any]) -> str:

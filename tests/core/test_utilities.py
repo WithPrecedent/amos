@@ -216,6 +216,15 @@ def test_quote_bare_values_raises_for_a_value_that_is_a_column() -> None:
     assert utilities.quote_bare_values('race == `W`', data) == 'race == `W`'
 
 
+@pytest.mark.parametrize('expression', [
+    'race == New York', 'race == New 1', 'race == W "B" or age > 5'])
+def test_quote_bare_values_raises_for_a_value_of_several_words(
+    expression: str) -> None:
+    data = pd.DataFrame({'race': ['W', 'B'], 'age': [20, 30]})
+    with pytest.raises(ValueError, match = 'more than one word'):
+        utilities.quote_bare_values(expression, data)
+
+
 def test_misspelled_parameters_are_reported(
     caplog: pytest.LogCaptureFixture) -> None:
     data = pd.DataFrame({'x': range(40), 'y': [0, 1] * 20})

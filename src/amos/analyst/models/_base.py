@@ -121,9 +121,9 @@ class Model(base.Operation, abc.ABC):
         Args:
             item: the dataset to model. It must have a label.
             search: "grid", "random", or "optuna" to search for the best
-                values of any parameter given as a list. Defaults to `None`,
-                which does not search (and passes lists to the model as they
-                are).
+                values of any parameter given as a list (except those that
+                name columns, such as "groups"). Defaults to `None`, which
+                does not search (and passes lists to the model as they are).
             cv: number of cross-validation folds for a search, which keep
                 the rows of each of the dataset's first groups together if
                 it has groups. Defaults to 5.
@@ -132,7 +132,8 @@ class Model(base.Operation, abc.ABC):
             scoring: scikit-learn scorer for a search (such as "roc_auc").
                 Defaults to `None`, which uses the Matthews correlation
                 coefficient to classify and R² to regress (see
-                `utilities.default_scorer`).
+                `utilities.default_scorer`), or, for `cox`, the concordance
+                index.
             **kwargs: parameters for the model. Any "plots", "evaluators",
                 or "inferers" (the techniques that replace a workflow's for
                 this model) are left out.
@@ -149,7 +150,7 @@ class Model(base.Operation, abc.ABC):
             k: v for k, v in kwargs.items()
             if k not in base._MODEL_SPECIFIC_GENRES}
         task = self._check_task(item)
-        scoring = scoring or utilities.default_scorer(task)
+        scoring = scoring or self._default_scorer(task)
         extras = self._extra_columns(item, kwargs)
         self._check_features(item, extras)
         path = self._choose_tool(task)
@@ -157,7 +158,11 @@ class Model(base.Operation, abc.ABC):
         fixed, space = (
             (kwargs, {}) if search is None
             else utilities.search_space(kwargs, search))
-        space = utilities.accepted_parameters(tool, space)
+        # A list of columns is one value of its parameter.
+        named = [k for k in space if k in self.column_parameters]
+        fixed = {**fixed, **{k: kwargs[k] for k in named}}
+        space = utilities.accepted_parameters(
+            tool, {k: v for k, v in space.items() if k not in named})
         columns = [c for c in item.features if c not in extras] + extras
         y = item.y_train
         x = item.data.loc[y.index, columns]
@@ -286,6 +291,21 @@ class Model(base.Operation, abc.ABC):
 
         """
         return self.contents if self.contents is not None else self.tools[task]
+
+    def _default_scorer(self, task: str) -> str | None:
+        """Returns the scorer of a search that does not name one.
+
+        Subclasses whose label needs a scorer of its own override this.
+
+        Args:
+            task: "classify" or "regress".
+
+        Returns:
+            The name of a scikit-learn scorer, or `None` for the `score`
+                method of the tool.
+
+        """
+        return utilities.default_scorer(task)
 
     def _device_parameters(
         self,

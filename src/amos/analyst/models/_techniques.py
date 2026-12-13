@@ -325,7 +325,9 @@ class Cox(Model):
     feature). The coefficients, hazard ratios, standard errors, p-values, and
     confidence intervals are stored in the dataset's `tables` as
     "{name}_coefficients". The predictions are the expected times until the
-    event.
+    event. Unless a search names its "scoring", it compares models by their
+    concordance index, since R² would take the time at which a row was
+    censored for the time of its event.
 
     Wraps:
         [`statsmodels.duration.hazard_regression.PHReg`](https://www.statsmodels.org/stable/generated/statsmodels.duration.hazard_regression.PHReg.html)
@@ -339,6 +341,21 @@ class Cox(Model):
 
     tools: ClassVar[Mapping[str, Any]] = {'regress': ProportionalHazards}
     column_parameters: ClassVar[tuple[str, ...]] = ('event',)
+
+    """ Private Methods """
+
+    def _default_scorer(self, task: str) -> str | None:  # noqa: ARG002
+        """Returns the scorer of a search that does not name one.
+
+        Args:
+            task: not used, since the label is always a time.
+
+        Returns:
+            `None`, for the `score` method of the model, which is the
+                concordance index.
+
+        """
+        return None
 
 
 @dataclasses.dataclass
