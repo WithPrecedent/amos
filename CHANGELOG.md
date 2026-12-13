@@ -53,6 +53,9 @@ All notable changes to this project will be documented in this file.
 * A download is resumed only if the file has not changed, and one that had
   arrived whole is finished. Downloads of a file at the same time no longer
   share a partial file, unless they can be resumed.
+* On Windows, downloads of one file that finish at once no longer fail with
+  "Access is denied": moving a finished download to its name is tried again
+  for a moment, since Windows refuses the move while another is under way.
 * `logit_sm`, `glm`, and the other classifiers that wrap statsmodels can be
   searched by a scorer of probabilities (such as "roc_auc"), whose scores were
   all missing.

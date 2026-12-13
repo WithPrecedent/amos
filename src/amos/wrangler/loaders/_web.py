@@ -15,6 +15,10 @@ Contents:
         downloaded.
     _CHUNK: bytes of a download that are written to its file at a time.
     _PARTIAL: added to the name of a file while it is being downloaded.
+    _REPLACE_ATTEMPTS: times a finished download is moved to its name
+        before the error is raised.
+    _REPLACE_PAUSE: seconds between the first attempts to move a finished
+        download to its name, which grows with each attempt.
     _ORIGIN: ends the name of the file that keeps a hash of the URL that a
         file came from.
     _SCHEMES: schemes of the URLs that can be downloaded.
@@ -35,6 +39,7 @@ import html.parser
 import http
 import logging
 import pathlib
+import time
 import urllib.parse
 import uuid
 import zipfile
@@ -52,6 +57,10 @@ _CHUNK: int = 8 * 1024 * 1024
 # Added to the name of a file while it is being downloaded, so that a
 # download that stops is never mistaken for the whole file.
 _PARTIAL: str = '.part'
+# Windows refuses to move a file onto a name while another file is being
+# moved onto it (or while the file there is open), so moves are tried again.
+_REPLACE_ATTEMPTS: int = 10
+_REPLACE_PAUSE: float = 0.05
 # The ends of the names of the hidden files beside a download: one that keeps
 # a hash of the URL that the file came from, and one that keeps what the
 # server called the version of a file that has only partly arrived.
@@ -266,7 +275,7 @@ def download_file(
                 _check_length(written, expected, url, resume = resume)
             if required_member is not None:
                 _check_member(partial, required_member, url)
-            partial.replace(path)
+            _replace(partial, path)
             origin.write_text(source, encoding = 'utf-8')
             version.unlink(missing_ok = True)
         except BaseException as error:
@@ -640,6 +649,34 @@ def _redacted(url: str) -> str:
         parts.path,
         '<redacted>' if parts.query else '',
         ''))
+
+
+def _replace(source: pathlib.Path, target: pathlib.Path) -> None:
+    """Moves a file to a name, replacing any file with that name.
+
+    On Windows, a move fails with "Access is denied" while another file is
+    being moved onto `target` (as when two downloads of one file finish at
+    once) or while the file there is open, so the move is tried again after
+    a pause that grows with each attempt.
+
+    Args:
+        source: the file to move.
+        target: its new name.
+
+    Raises:
+        PermissionError: if the move still fails after `_REPLACE_ATTEMPTS`
+            attempts.
+
+    """
+    for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+        try:
+            source.replace(target)
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS:
+                raise
+            time.sleep(_REPLACE_PAUSE * attempt)
+        else:
+            return
 
 
 def _save_version(response: Any, path: pathlib.Path) -> None:

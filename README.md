@@ -1,5 +1,5 @@
 <p align="center">
-<img src="https://raw.githubusercontent.com/WithPrecedent/amos/main/docs/img/logo.webp" alt="AMOS: Automated Modeling for Open Scholarship" width="400"/>
+<img src="https://raw.githubusercontent.com/WithPrecedent/amos/main/docs/img/logo.webp" alt="AMOS: Automated Modeling for Open Scholarship" width="250"/>
 </p>
 
 # amos
