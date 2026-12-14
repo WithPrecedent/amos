@@ -56,18 +56,16 @@ class Clerk(nagata.WorkspaceManager):
     they do not exist. The formats of files that the clerk knows are in its
     `framework`, a field that it takes from `nagata.FileManager`.
 
+    Its other arguments are those of `nagata.WorkspaceManager`: the
+    `root_folder` (the workspace, which `workspace()` finds if it is
+    `None`), the `interim_folder` ("input", the input folder, by default),
+    and the `data_subfolder` (`None` by default).
+
     Args:
-        root_folder: the workspace, which relative folders are in. Defaults
-            to `None`, which uses `workspace()`.
         input_folder: the folder of the data. Defaults to
             `options._DATA_FOLDER` ("data").
-        interim_folder: the folder of intermediate files. Defaults to "input",
-            the input folder.
         output_folder: the folder in which each run's results are saved.
             Defaults to `options._STUDIES_FOLDER` ("studies").
-        data_subfolder: the subfolder of `input_folder` that holds the
-            project's data (such as "crime/nibrs"), which becomes the input
-            folder. Defaults to `None`, which uses `input_folder` itself.
 
     """
 

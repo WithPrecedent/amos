@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## Unreleased
+
+### Documentation
+
+* Fixed the documentation build, which stopped on the arguments that the
+  docstring of `Clerk` still listed after they moved to
+  `nagata.WorkspaceManager`. The documentation of 0.11.2 was not deployed.
+
 ## 0.11.2
 
 ### Moved upstream
