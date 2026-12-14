@@ -12,15 +12,7 @@ import pytest
 from conftest import SEED, make_numeric, make_regression, requires
 
 import amos
-from amos.core import assumptions, metrics, utilities
-
-
-def test_safe_filename_and_safe_path_reject_traversal(
-    tmp_path: pathlib.Path) -> None:
-    cleaned = utilities.safe_filename('../evil.csv')
-    assert '/' not in cleaned and '\\' not in cleaned and '..' not in cleaned
-    with pytest.raises(ValueError, match = 'escapes'):
-        utilities.safe_path(tmp_path, '../outside.csv')
+from amos.core import assumptions, metrics
 
 
 def test_download_blocks_pickle_and_joblib_by_default(

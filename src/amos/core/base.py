@@ -170,14 +170,16 @@ class AssumptionError(ValueError):
     """
 
 
-class SkippedBranchError(AssumptionError):
+class SkippedBranchError(AssumptionError, chrisjen.SkippedPathError):
     """Raised to leave a branch out of an experiment.
 
     In a branch of an `Experiment`, a technique raises it before it is
     applied if the data does not meet one of its assumptions and the
     dataset's `assumption_violations` is "skip", or if the data does not
     meet a need that the technique cannot be applied without. The experiment
-    leaves the branch out of its comparison and records why.
+    leaves the branch out of its comparison and records why. It is a
+    `chrisjen.SkippedPathError`, so any `chrisjen` design that compares
+    paths (such as a `contest`) leaves the branch out as well.
 
     """
 
@@ -1379,7 +1381,7 @@ class Operation(chrisjen.Technique, abc.ABC):
             _OPERATION_DEPTH.reset(token)
         # Records the operation if `apply` did not record it in more detail.
         if len(result.history) == count:
-            result.record(self.name, tool = utilities.describe_tool(
+            result.record(self.name, tool = chrisjen.utilities.describe_tool(
                 self.contents))
         if violations:
             _entry_of(result, self.name, count)['violations'] = violations

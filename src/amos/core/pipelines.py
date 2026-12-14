@@ -97,7 +97,6 @@ Contents:
     expand: fills in the settings of the pipelines named in a project's
         settings.
     _STAGES: the workers that a pipeline fills in.
-    _LISTS: the settings of a project's section that list its workflow.
     _REFERENCE_LEVEL: the parameters that encode categories against a
         reference level.
     _FOREST: the parameters of a random forest of the pipelines.
@@ -123,18 +122,16 @@ import chrisjen
 
 # The workers that a pipeline fills in, in the order they are applied.
 _STAGES: tuple[str, ...] = ('analyst', 'critic', 'artist')
-# Settings of a project's section that list the nodes of its workflow, with
-# or without the project's name before them (such as "cancer_workers").
-_LISTS: tuple[str, ...] = ('workers', 'steps', 'techniques')
 
 
 @dataclasses.dataclass(frozen = True)
-class Pipeline:
+class Pipeline(chrisjen.Preset):
     """The settings of a named pipeline.
 
     Each stage (`analyst`, `critic`, and `artist`) holds the settings of the
     section of the worker with its name, as they would be written in a
-    settings file (with lists as lists).
+    settings file (with lists as lists). It is a `chrisjen.Preset`, which
+    `expand` fills in with `chrisjen.presets.expand_presets`.
 
     Args:
         name: name used to refer to the pipeline in settings.
@@ -237,6 +234,64 @@ class Pipeline:
             fixest.setdefault('fixed_effects', names)
             fixest.setdefault('cluster', names[0])
         return parameters
+
+    def finish_settings(
+        self,
+        idea: MutableMapping[str, Any],
+        stage: str | None) -> None:
+        """Checks the required parameters of the pipeline, and shares them.
+
+        Args:
+            idea: the settings of the project. The parameters sections of the
+                techniques in `shared_with` are replaced by ones with the
+                required parameters (unless they set them).
+            stage: the worker that the pipeline was named for, or `None` if
+                it was named for the whole project. Only a pipeline named for
+                the whole project or for the analyst checks its parameters.
+
+        Raises:
+            ValueError: if the settings do not give a required parameter.
+
+        """
+        if stage in {None, 'analyst'}:
+            _share_required(idea, self)
+
+    def preset_parameters(
+        self,
+        idea: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        """Returns the parameters of techniques for a project.
+
+        Args:
+            idea: the settings of the project.
+
+        Raises:
+            ValueError: if the pipeline uses the groups as fixed effects (or
+                its model needs groups) and the "general" section has none.
+
+        Returns:
+            The parameters for the "groups" of the "general" section (see
+                `parameters_for`).
+
+        """
+        return self.parameters_for(idea.get('general', {}).get('groups'))
+
+    def techniques_in(self, stage: str) -> set[str]:
+        """Returns the names of the techniques that a stage of it uses.
+
+        Args:
+            stage: "analyst", "critic", or "artist".
+
+        Returns:
+            The names that `chrisjen.Preset` finds, and the chooser of each
+                step whose techniques are "auto" (such as "auto_model").
+
+        """
+        names = super().techniques_in(stage)
+        for key, value in self.stages.get(stage, {}).items():
+            names_of_step = chrisjen.utilities.listify_names(value)
+            if key.endswith('_techniques') and 'auto' in names_of_step:
+                names.add(f'auto_{key.removesuffix("_techniques")}')
+        return names
 
 
 """ Pipelines """
@@ -1170,8 +1225,9 @@ def expand(idea: MutableMapping[str, Any], name: str | None = None) -> None:
     it lists no workers, and a project section is added if there is none). A
     pipeline named in the section of one of those workers fills in that
     worker instead. Every setting already in `idea` is kept, so calling this
-    again changes nothing. The "task" of the "general" section is set to the
-    task of the pipelines, if it is not set.
+    again changes nothing (see `chrisjen.presets.expand_presets`). The "task"
+    of the "general" section is set to the task of the pipelines, if it is
+    not set.
 
     Sections are replaced rather than changed in place, so a section that
     `idea` shares with other settings is not changed.
@@ -1191,147 +1247,18 @@ def expand(idea: MutableMapping[str, Any], name: str | None = None) -> None:
             fixed effects and the "general" section has none.
 
     """
-    general = dict(idea.get('general', {}))
-    project = _project_section(idea, name)
-    chosen = _named(idea[project], project) if project is not None else None
-    chosen = chosen or _named(general, 'general')
-    used: dict[str, Pipeline] = {}
-    if chosen is not None:
-        if project is None:
-            project = f'{name or chosen.name}_project'
-            idea[project] = {}
-        for stage in _workers(idea, project):
-            if stage in _STAGES:
-                used[stage] = chosen
-    for key, section in list(idea.items()):
-        if key in {'general', project} or not isinstance(section, Mapping):
-            continue
-        own = _named(section, key)
-        if own is None:
-            continue
-        if key not in _STAGES:
-            message = (
-                f'a pipeline is named in the {key!r} section, but only the '
-                f'"general" section, the project\'s section, and the '
-                f'sections of the {", ".join(_STAGES)} can name one'
-            )
-            raise ValueError(message)
-        used[key] = own
+    used = chrisjen.presets.expand_presets(
+        idea, PIPELINES, setting = 'pipeline', name = name)
     if not used:
         return
-    for stage, pipeline in used.items():
-        idea[stage] = {
-            **copy.deepcopy(dict(pipeline.stages[stage])),
-            **idea.get(stage, {})}
-    # Snapshot user-specified parameter sections so pipeline defaults never
-    # overwrite them, while stage-specific pipeline overrides take precedence
-    # over the general pipeline's defaults for techniques in that stage.
-    user_parameters = {
-        key: dict(value) for key, value in idea.items()
-        if key.endswith('_parameters') and isinstance(value, Mapping)}
-    if chosen is not None:
-        for technique, values in chosen.parameters_for(
-                general.get('groups')).items():
-            key = f'{technique}_parameters'
-            idea[key] = {**values, **user_parameters.get(key, {})}
-        _share_required(idea, chosen)
-    for stage, pipeline in used.items():
-        if pipeline is chosen:
-            continue
-        stage_names = _stage_techniques(pipeline.stages[stage])
-        for technique, values in pipeline.parameters_for(
-                general.get('groups')).items():
-            key = f'{technique}_parameters'
-            if technique in stage_names:
-                idea[key] = {
-                    **idea.get(key, {}), **values,
-                    **user_parameters.get(key, {})}
-            else:
-                idea[key] = {**values, **idea.get(key, {})}
-        if stage == 'analyst':
-            _share_required(idea, pipeline)
-    pipelines = list({p.name: p for p in used.values()}.values())
+    general = dict(idea.get('general', {}))
+    pipelines = list({
+        p.name: p for p in used.values() if isinstance(p, Pipeline)}.values())
     general['task'] = _task_of(pipelines, general.get('task'))
     idea['general'] = general
 
 
-def _stage_techniques(section: Mapping[str, Any]) -> set[str]:
-    """Returns the technique/step parameter prefixes used in a stage section."""
-    names: set[str] = set()
-    for key, value in section.items():
-        if key == 'techniques' or key.endswith('_techniques'):
-            step = key.removesuffix('_techniques')
-            for item in (value if isinstance(value, list | tuple) else [value]):
-                text = str(item)
-                names.add(text)
-                if text == 'auto' and step != 'techniques':
-                    names.add(f'auto_{step}')
-    return names
-
-
 """ Private Functions """
-
-
-def _named(section: Mapping[str, Any], key: str) -> Pipeline | None:
-    """Returns the pipeline named in a section of the settings, if any.
-
-    Args:
-        section: the section.
-        key: the name of the section, for an error message.
-
-    Raises:
-        ValueError: if the name is not in `PIPELINES`.
-
-    Returns:
-        The pipeline named by the section's "pipeline" setting, or `None` if
-            it has none.
-
-    """
-    value = section.get('pipeline')
-    if value is None:
-        return None
-    pipeline = PIPELINES.get(str(value).strip())
-    if pipeline is None:
-        message = (
-            f'there is no pipeline named {value!r} (in the {key!r} section): '
-            f'the pipelines are {", ".join(PIPELINES)}'
-        )
-        raise ValueError(message)
-    return pipeline
-
-
-def _project_section(
-    idea: Mapping[str, Any],
-    name: str | None) -> str | None:
-    """Returns the name of the project's section of the settings.
-
-    Args:
-        idea: the settings of the project.
-        name: the name of the project, or `None` to find it.
-
-    Returns:
-        "{name}_project" or `name`, if `name` is given and has a section.
-            Otherwise, the first section whose name ends in "_project", or
-            the first other section that is not special (such as "general"),
-            a worker's that a pipeline fills in, or parameters. `None` if
-            there is no such section.
-
-    """
-    sections = [
-        key for key, value in idea.items() if isinstance(value, Mapping)]
-    if name is not None:
-        return next(
-            (key for key in (f'{name}_project', name) if key in sections),
-            None)
-    for key in sections:
-        if key.endswith('_project'):
-            return key
-    return next(
-        (key for key in sections
-         if not chrisjen.options.is_special_setting(key)
-         and key not in _STAGES
-         and not key.endswith('_parameters')),
-        None)
 
 
 def _share_required(idea: MutableMapping[str, Any], pipeline: Pipeline) -> None:
@@ -1393,26 +1320,3 @@ def _task_of(pipelines: Sequence[Pipeline], task: str | None) -> str:
         )
         raise ValueError(message)
     return found
-
-
-def _workers(idea: MutableMapping[str, Any], project: str) -> list[str]:
-    """Returns the workers of the project, listing the stages if it has none.
-
-    Args:
-        idea: the settings of the project. If the project's section lists no
-            workers, steps, or techniques, it is replaced by one that lists
-            the stages as its workers.
-        project: the name of the project's section.
-
-    Returns:
-        The names that the project's section lists.
-
-    """
-    prefix = project.removesuffix('_project')
-    section = dict(idea[project])
-    for key, value in section.items():
-        if key.removeprefix(f'{prefix}_') in _LISTS:
-            return chrisjen.utilities.listify_names(value)
-    section[f'{prefix}_workers'] = list(_STAGES)
-    idea[project] = section
-    return list(_STAGES)

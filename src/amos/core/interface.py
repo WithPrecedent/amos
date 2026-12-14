@@ -35,10 +35,6 @@ _FOLDERS: tuple[str, ...] = (
 _SCORECARD_FORMATS: tuple[tuple[str, str], ...] = (
     ('docx', 'docx'),
     ('png', 'matplotlib'))
-# Settings of a worker that only a design that compares paths uses, which the
-# winning settings drop when they make a contest a flow.
-_COMPARISON_SETTINGS: tuple[str, ...] = (
-    'design', 'criterion', 'conserve_memory', 'n_jobs')
 # Parameters of a model that only its hyperparameter search uses.
 _SEARCH_PARAMETERS: tuple[str, ...] = ('search', 'cv', 'n_iter', 'scoring')
 # Packages that `bobbie` needs to write the settings files of some formats,
@@ -224,7 +220,8 @@ class Project(chrisjen.Project):
         """
         dataset = self._validate_item(self.item if item is None else item)
         techniques = [
-            (str(node.name), type(node)) for node in _nodes(self.workflow)
+            (str(node.name), type(node))
+            for node in chrisjen.workflows.list_nodes(self.workflow)
             if isinstance(node, base.Operation)]
         with (
             base.skipping_incompatible_techniques(),
@@ -300,7 +297,7 @@ class Project(chrisjen.Project):
         if winning is not None and kind in _SETTINGS_WRITERS:
             utilities.import_tool(_SETTINGS_WRITERS[kind])
         if folder is None:
-            safe_id = utilities.safe_filename(self.id, fallback = 'run')
+            safe_id = nagata.safe_filename(self.id, fallback = 'run')
             folder = pathlib.Path(self.clerk.output_folder) / safe_id
         folder = pathlib.Path(folder).resolve()
         for path in (folder, folder / 'tables', folder / 'figures'):
@@ -323,8 +320,8 @@ class Project(chrisjen.Project):
         for name, table in result.tables.items():
             self._save_table(table, folder / 'tables', name)
         for name, figure in result.figures.items():
-            safe_name = utilities.safe_filename(str(name), fallback = 'figure')
-            figure_path = utilities.safe_path(
+            safe_name = nagata.safe_filename(str(name), fallback = 'figure')
+            figure_path = nagata.safe_path(
                 folder / 'figures', f'{safe_name}.png')
             self.clerk.save(
                 figure,
@@ -389,7 +386,7 @@ class Project(chrisjen.Project):
             # Raises an error that names the extra to install.
             utilities.import_tool(_SETTINGS_WRITERS[kind])
         if folder is None:
-            safe_id = utilities.safe_filename(self.id, fallback = 'run')
+            safe_id = nagata.safe_filename(self.id, fallback = 'run')
             folder = pathlib.Path(self.clerk.output_folder) / safe_id
         folder = pathlib.Path(folder).resolve()
         folder.mkdir(parents = True, exist_ok = True)
@@ -401,15 +398,17 @@ class Project(chrisjen.Project):
 
         Another researcher can create a project from them to fit the winning
         techniques alone, without trying every combination again. Each
-        `contest` (or `experiment`) in the workflow becomes a `flow`:
+        `contest` (or `experiment`) in the workflow becomes a `flow`, as
+        `chrisjen.Project.winning_settings` makes it, and:
 
         * Each step that it compared keeps only the technique of the winning
           path (as does a contest without steps, whose techniques are the
-          alternatives), and its "design", "criterion", and
-          "conserve_memory" settings are dropped.
+          alternatives), and its "design", "criterion", "conserve_memory",
+          and "n_jobs" settings are dropped.
         * The parameters sections of the techniques that lost are dropped,
-          unless another worker still uses the technique, and so are their
-          own worker sections and feature groups.
+          unless another worker (or a winning model's "plots", "evaluators",
+          or "inferers") still uses the technique, and so are their own
+          worker sections and feature groups.
         * A model that searched for its hyperparameters is given the values
           that the search chose rather than the lists it searched, without
           its "search", "cv", "n_iter", and "scoring" parameters.
@@ -425,29 +424,15 @@ class Project(chrisjen.Project):
                 contest in the workflow has a winner.
 
         """
-        if self.result is None:
-            message = 'apply the project before finding its winning settings'
-            raise ValueError(message)
+        idea = super().winning_settings()
         history = getattr(self.result, 'history', [])
-        winners = {}
-        for worker in _contests(self.workflow):
-            # A contest inside another is applied only as a copy, so its
-            # winner is found in the history (where an experiment records
-            # it).
-            winner = worker.winner or _recorded_winner(worker, history)
-            if winner is not None:
-                winners[worker] = winner
         searched = any(
             entry.get('search') and entry.get('parameters')
             for entry in history)
-        if not winners and not searched:
-            return None
-        idea = copy.deepcopy(self.idea)
-        losers = []
-        for worker, winner in winners.items():
-            losers.extend(_keep_winning_path(idea, worker, winner))
-        if losers:
-            _drop_losing_settings(idea, losers)
+        if idea is None:
+            if not searched:
+                return None
+            idea = copy.deepcopy(self.idea)
         _pin_searched_parameters(idea, self.workflow, history)
         for name, section in list(idea.contents.items()):
             if isinstance(section, Mapping) and 'pipeline' in section:
@@ -493,13 +478,58 @@ class Project(chrisjen.Project):
 
     def _all_nodes(self) -> list[Any]:
         """Returns every node in the workflow and model-specific techniques."""
-        found = list(_nodes(self.workflow))
+        found = list(chrisjen.workflows.list_nodes(self.workflow))
         for groups in self.model_specific_techniques.values():
             for nodes in groups.values():
                 for node in nodes:
                     found.append(node)
-                    found.extend(_nodes(node))
+                    found.extend(chrisjen.workflows.list_nodes(node))
         return found
+
+    def _drop_unused_settings(
+        self,
+        idea: chrisjen.Idea,
+        unused: set[str]) -> None:
+        """Drops the settings of techniques that no part of `idea` names.
+
+        Besides what `chrisjen.Project` drops, the feature group of each
+        technique (in the "feature_groups" section) is dropped.
+
+        Args:
+            idea: the settings, which are changed.
+            unused: the names of the techniques that lost a contest and that
+                nothing still names.
+
+        """
+        super()._drop_unused_settings(idea, unused)
+        groups = idea.contents.get('feature_groups')
+        if isinstance(groups, Mapping) and unused & set(groups):
+            idea.contents['feature_groups'] = {
+                k: v for k, v in groups.items() if k not in unused}
+
+    def _names_in_use(self, idea: chrisjen.Idea) -> set[str]:
+        """Returns the names that the settings still use.
+
+        Besides those that `chrisjen.Project` finds, the techniques that the
+        "plots", "evaluators", and "inferers" of a model still in use name
+        are in use (see `base.using_model_specific_techniques`).
+
+        Args:
+            idea: the settings of the winning paths.
+
+        Returns:
+            The names still in use.
+
+        """
+        used = super()._names_in_use(idea)
+        for kept in list(used):
+            parameters = idea.contents.get(f'{kept}_parameters')
+            if isinstance(parameters, Mapping):
+                for key in base._MODEL_SPECIFIC_GENRES:
+                    if key in parameters:
+                        used.update(
+                            chrisjen.utilities.listify_names(parameters[key]))
+        return used
 
     def _replication_format(
         self,
@@ -528,9 +558,9 @@ class Project(chrisjen.Project):
         kind: str) -> pathlib.Path:
         """Writes `winning` settings to `folder` in the validated format."""
         raw_name = file_name or f'{self.name}{options._REPLICATION_SUFFIX}'
-        safe_name = utilities.safe_filename(
+        safe_name = nagata.safe_filename(
             raw_name, fallback = f'project{options._REPLICATION_SUFFIX}')
-        path = utilities.safe_path(folder, f'{safe_name}.{extension}')
+        path = nagata.safe_path(folder, f'{safe_name}.{extension}')
         writing = {'default': str} if kind == 'json' else {}
         winning.to_file(path, **writing)
         return path
@@ -543,7 +573,8 @@ class Project(chrisjen.Project):
 
         """
         return any(
-            isinstance(node, loaders.Loader) for node in _nodes(self.workflow))
+            isinstance(node, loaders.Loader)
+            for node in chrisjen.workflows.list_nodes(self.workflow))
 
     def _save_json(self, item: Any, folder: pathlib.Path, name: str) -> None:
         """Saves `item` as a json file.
@@ -571,8 +602,8 @@ class Project(chrisjen.Project):
             name: file name, without its extension.
 
         """
-        safe_name = utilities.safe_filename(str(name), fallback = 'table')
-        file_path = utilities.safe_path(folder, f'{safe_name}.csv')
+        safe_name = nagata.safe_filename(str(name), fallback = 'table')
+        file_path = nagata.safe_path(folder, f'{safe_name}.csv')
         self.clerk.save(
             table,
             file_path = file_path,
@@ -590,7 +621,7 @@ class Project(chrisjen.Project):
             name: file name, with its extension.
 
         """
-        file_path = utilities.safe_path(folder, name)
+        file_path = nagata.safe_path(folder, name)
         self.clerk.save(
             text,
             file_path = file_path,
@@ -663,6 +694,23 @@ class Project(chrisjen.Project):
             use_gpu = use_gpu,
             **switches)
 
+    def _winner_of(self, worker: chrisjen.Contest) -> str | None:
+        """Returns the label of the winning path of a contest.
+
+        A contest inside another is applied only as a copy, so its own
+        `winner` is not set, but an `Experiment` records its winner in the
+        history of its result.
+
+        Args:
+            worker: a contest in the workflow.
+
+        Returns:
+            The label of its winning path, or `None` if it has none.
+
+        """
+        history = getattr(self.result, 'history', [])
+        return worker.winner or _recorded_winner(worker, history)
+
 
 """ Private Functions """
 
@@ -709,62 +757,6 @@ def _chosen_parameters(parameters: Mapping[str, Any]) -> dict[str, Any]:
     return chosen
 
 
-def _contests(workflow: Any) -> list[chrisjen.Contest]:
-    """Returns every contest (and experiment) in a workflow.
-
-    Args:
-        workflow: a `chrisjen.Worker`, or `None`.
-
-    Returns:
-        `workflow` itself, if it is a contest, and every contest in it, in
-            order.
-
-    """
-    nodes = [workflow, *_nodes(workflow)]
-    return [node for node in nodes if isinstance(node, chrisjen.Contest)]
-
-
-def _drop_losing_settings(
-    idea: chrisjen.Idea,
-    losers: list[tuple[str, str]]) -> None:
-    """Drops the settings of the techniques that lost a contest.
-
-    The "{technique}_{step}_parameters" section of each loser is dropped.
-    Its "{technique}_parameters" section, its own worker section, and its
-    feature group (in the "feature_groups" section) are dropped only if no
-    worker, step, or criterion still names it.
-
-    Args:
-        idea: the settings, which are changed.
-        losers: each technique that lost and the step (or contest without
-            steps) that it was an alternative in.
-
-    """
-    contents = idea.contents
-    for technique, step in losers:
-        contents.pop(f'{technique}_{step}_parameters', None)
-    used = {
-        name for names in [*idea.techniques.values(), *idea.steps.values()]
-        for name in names}
-    used.update(str(name) for name in idea.criteria.values())
-    # Preserve techniques referenced by winning models' model-specific settings.
-    for kept in list(used):
-        params = contents.get(f'{kept}_parameters')
-        if isinstance(params, Mapping):
-            for key in base._MODEL_SPECIFIC_GENRES:
-                if key in params:
-                    used.update(chrisjen.utilities.listify_names(params[key]))
-    unused = {technique for technique, _ in losers} - used
-    for technique in unused:
-        contents.pop(f'{technique}_parameters', None)
-        if technique in idea.workers:
-            contents.pop(technique, None)
-    groups = contents.get('feature_groups')
-    if isinstance(groups, Mapping) and unused & set(groups):
-        contents['feature_groups'] = {
-            k: v for k, v in groups.items() if k not in unused}
-
-
 def _is_model(name: str, project: Project) -> bool:
     """Returns whether a technique named in the settings is a model.
 
@@ -782,54 +774,6 @@ def _is_model(name: str, project: Project) -> bool:
     except KeyError:
         return False
     return isinstance(kind, type) and issubclass(kind, models.Model)
-
-
-def _keep_winning_path(
-    idea: chrisjen.Idea,
-    worker: chrisjen.Contest,
-    winner: str) -> list[tuple[str, str]]:
-    """Makes a contest a flow of only the techniques of its winning path.
-
-    Args:
-        idea: the settings, which are changed.
-        worker: the contest.
-        winner: the label of its winning path (the names of its nodes,
-            joined by " > ").
-
-    Returns:
-        Each technique that lost and the step (or the contest, if it has no
-            steps) that it was an alternative in.
-
-    """
-    name = str(worker.name)
-    path = next(
-        (p for p in worker.walk()
-         if chrisjen.utilities.label_path(p) == winner),
-        None)
-    if path is None:
-        return []
-    techniques = idea.techniques
-    # A contest without steps has its techniques as its alternatives.
-    own = [] if name in idea.steps else techniques.get(name, [])
-    losers: list[tuple[str, str]] = []
-    for node in path:
-        label = str(getattr(node, 'name', node))
-        parts = utilities.technique_and_step(node)
-        if parts is not None:
-            technique, step = parts
-        elif label in own:
-            technique, step = label, name
-        else:
-            # A worker that is a step of its own is in every path.
-            continue
-        choices = techniques.get(step, [])
-        if technique not in choices:
-            continue
-        _set_settings(idea, step, 'techniques', technique)
-        losers.extend((c, step) for c in choices if c != technique)
-    for key in _COMPARISON_SETTINGS:
-        _set_settings(idea, name, key, None)
-    return losers
 
 
 def _model_specific_techniques(
@@ -871,28 +815,6 @@ def _model_specific_techniques(
     return found
 
 
-def _nodes(worker: Any) -> list[Any]:
-    """Returns every node in a workflow, in order, at every level.
-
-    Args:
-        worker: a `chrisjen.Worker`, or another node.
-
-    Returns:
-        The nodes of `worker` and of the workers and steps inside it.
-
-    """
-    found = []
-    if isinstance(worker, chrisjen.Worker):
-        for node in worker:
-            found.append(node)
-            found.extend(_nodes(node))
-    elif isinstance(getattr(worker, 'contents', None), chrisjen.Vertex):
-        # A step that wraps a technique or a worker.
-        found.append(worker.contents)
-        found.extend(_nodes(worker.contents))
-    return found
-
-
 def _pin_searched_parameters(
     idea: chrisjen.Idea,
     workflow: Any,
@@ -918,11 +840,11 @@ def _pin_searched_parameters(
         technique = str(entry['technique'])
         chosen = _chosen_parameters(entry['parameters'])
         names = [f'{technique}_parameters']
-        for worker in [workflow, *_nodes(workflow)]:
+        for worker in [workflow, *chrisjen.workflows.list_nodes(workflow)]:
             if isinstance(worker, chrisjen.Worker):
                 names.append(f'{worker.name}_parameters')
-        for node in _nodes(workflow):
-            parts = utilities.technique_and_step(node)
+        for node in chrisjen.workflows.list_nodes(workflow):
+            parts = chrisjen.workflows.technique_and_step(node)
             if parts is not None and parts[0] == technique:
                 step = parts[1]
                 names.extend([
@@ -1006,36 +928,6 @@ def _recorded_winner(
         if entry.get('technique') == worker.name and entry.get('winner'):
             return str(entry['winner'])
     return None
-
-
-def _set_settings(
-    idea: chrisjen.Idea,
-    name: str,
-    key: str,
-    value: Any) -> None:
-    """Sets every setting `key` that belongs to `name`, or deletes it.
-
-    A setting belongs to `name` as `chrisjen.Idea` finds it: it is `key` in
-    the section of `name`, or "{name}_{key}" in any worker section.
-
-    Args:
-        idea: the settings, which are changed.
-        name: the name of a worker or step.
-        key: the setting, such as "techniques" or "design".
-        value: the new value, or `None` to delete the setting.
-
-    """
-    for section_name, section in idea.workers.items():
-        settings = [f'{name}_{key}']
-        if section_name == name:
-            settings.append(key)
-        for setting in settings:
-            if setting not in section:
-                continue
-            if value is None:
-                del section[setting]
-            else:
-                section[setting] = value
 
 
 def _storable(item: Any) -> Any:

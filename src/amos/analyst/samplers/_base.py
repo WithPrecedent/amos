@@ -11,6 +11,7 @@ import abc
 import dataclasses
 from typing import Any, ClassVar
 
+import chrisjen
 import numpy as np
 import pandas as pd
 
@@ -76,7 +77,7 @@ class Sampler(base.Operation, abc.ABC):
         item.fitted[self.name] = tool
         item.record(
             self.name,
-            tool = utilities.describe_tool(
+            tool = chrisjen.utilities.describe_tool(
                 tool if self.contents is None else self.contents),
             parameters = utilities.parameters_of(tool),
             before = before,

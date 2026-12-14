@@ -4,7 +4,6 @@ Contents:
     accepted_parameters: limits parameters to those that a tool accepts.
     check_expression: checks that an expression only uses columns and values.
     default_scorer: returns the scikit-learn scorer used when none is named.
-    describe_tool: returns a name for a tool that can be stored in a record.
     environment: describes the software used to run a project.
     feature_names: returns the columns of the data that a model was fitted
         to.
@@ -12,16 +11,11 @@ Contents:
     import_tool: imports a tool from its import path, with a helpful error.
     importable: returns whether a package can be imported.
     parameters_of: returns the parameters of a built tool.
-    preserved_logging: restores the root logger after code that changes it.
     quote_bare_values: puts quotes around the words in an expression that are
         not columns.
-    safe_filename: returns a name that is safe to use as one part of a path.
-    safe_path: joins a name to a folder, checking that it stays inside it.
     search_space: divides parameters into fixed values and values to search.
     select_columns: returns the names of columns, checking that they are in
         the data.
-    technique_and_step: returns the technique that a step wraps and the
-        step's name.
     unwrap_categorical: returns categorical values as their plain values.
     warn_of_misspellings: logs a warning for parameters that look like a
         misspelled name.
@@ -31,20 +25,17 @@ Contents:
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
-import difflib
 import functools
 import importlib.metadata
 import importlib.util
 import inspect
 import keyword
 import logging
-import pathlib
 import platform
 import re
 import sys
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import chrisjen
@@ -83,16 +74,9 @@ _EXPRESSION_CONSTANTS: frozenset[str] = frozenset({'nan', 'NaN', 'inf', 'Inf'})
 # side and should be a column name, not a bare string value).
 _FOLLOWING_COMPARISON: re.Pattern[str] = re.compile(
     r'^\s*(?:==|!=|<=|>=|<|>|\bnot\s+in\b|\bin\b)')
-# Characters forbidden or unsafe in a single path segment.
-_UNSAFE_SEGMENT: re.Pattern[str] = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # A word, number, or text in quotes that follows a word with only spaces
 # between them.
 _NEXT_VALUE: re.Pattern[str] = re.compile(r'\s+([\w\'"]+)')
-# The name of the package at the start of a requirement (such as
-# "scikit-learn>=1.5") and the extra in its marker (such as
-# "; extra == 'sampling'").
-_REQUIREMENT_NAME: re.Pattern[str] = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
-_REQUIREMENT_EXTRA: re.Pattern[str] = re.compile(r"extra == '([^']+)'")
 # Text in quotes or backticks, or a part of a `pandas` expression ("outside")
 # that reaches outside of the data: "@" before the name of a variable, or a
 # private attribute.
@@ -192,26 +176,6 @@ def default_scorer(task: str | None) -> str:
     return 'matthews_corrcoef' if task == 'classify' else 'r2'
 
 
-def describe_tool(tool: Any) -> str | None:
-    """Returns a name for `tool` that can be stored in a record.
-
-    Args:
-        tool: an import path, a callable, an instance, or `None`.
-
-    Returns:
-        `tool` itself if it is a `str`, the module and qualified name of a
-            callable or of the class of an instance, or `None` if `tool` is
-            `None`.
-
-    """
-    if tool is None or isinstance(tool, str):
-        return tool
-    kind = tool if inspect.isclass(tool) or callable(tool) else type(tool)
-    module = getattr(kind, '__module__', None)
-    name = getattr(kind, '__qualname__', None) or repr(kind)
-    return f'{module}.{name}' if module else name
-
-
 def environment(*, gpu: bool = False) -> dict[str, Any]:
     """Describes the software (and any GPUs) used to run a project.
 
@@ -229,7 +193,8 @@ def environment(*, gpu: bool = False) -> dict[str, Any]:
 
     """
     packages = {}
-    for package in ('amos', *dict.fromkeys(n for n, _ in _requirements())):
+    required = chrisjen.utilities.requirements('amos')
+    for package in ('amos', *dict.fromkeys(n for n, _ in required)):
         try:
             packages[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
@@ -351,32 +316,17 @@ def import_tool(tool: str | Callable[..., Any]) -> Any:
     Raises:
         ImportError: if `tool` is an import path that cannot be imported. If
             the package is one that an `amos` extra installs, the message says
-            which extra.
+            which extra (see `chrisjen.utilities.import_tool`).
 
     Returns:
         The tool.
 
     """
-    if not isinstance(tool, str):
-        return tool
-    try:
-        return chrisjen.utilities.import_object(tool)
-    except ImportError as error:
-        package = tool.split('.')[0].split(':')[0]
-        extra = _extra_of(package)
-        if extra is None:
-            raise
-        if (
-            isinstance(error, ModuleNotFoundError)
-            and error.name is not None
-            and error.name.split('.')[0] != package
-            and importlib.util.find_spec(package) is not None):
-            raise
-        message = (
-            f'{error}. The {package!r} package is optional: install it with '
-            f'"pip install amos[{extra}]" (or "pip install amos[all]")'
-        )
-        raise ImportError(message) from error
+    return chrisjen.utilities.import_tool(
+        tool,
+        'amos',
+        extras = options._EXTRAS,
+        import_names = options._IMPORT_NAMES)
 
 
 def importable(package: str) -> bool:
@@ -413,33 +363,6 @@ def parameters_of(tool: Any) -> dict[str, Any]:
         return dict(tool.get_params(deep = False))
     except (AttributeError, TypeError):
         return {}
-
-
-@contextlib.contextmanager
-def preserved_logging() -> Generator[None, None, None]:
-    """Restores the root logger after code that changes it.
-
-    Some packages (such as pyfixest) configure the root logger when they run,
-    which would make every library print its informational messages. Code in
-    this context leaves the root logger's level and handlers as they were.
-
-    Yields:
-        None: control, to the code in the context.
-
-    """
-    root = logging.getLogger()
-    level, handlers = root.level, list(root.handlers)
-    try:
-        yield
-    finally:
-        root.setLevel(level)
-        for handler in list(root.handlers):
-            if handler not in handlers:
-                root.removeHandler(handler)
-        # A package may also have removed handlers (with `force = True`).
-        for handler in handlers:
-            if handler not in root.handlers:
-                root.addHandler(handler)
 
 
 def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
@@ -520,59 +443,6 @@ def quote_bare_values(expression: str, data: pd.DataFrame) -> str:
         return match.group(0)
 
     return _BARE_WORD.sub(quote, expression)
-
-
-def safe_filename(name: str, fallback: str = 'file') -> str:
-    """Returns a single safe path segment derived from `name`.
-
-    Args:
-        name: raw filename or label.
-        fallback: name to use if nothing safe remains. Defaults to "file".
-
-    Returns:
-        A sanitized single-segment filename without path separators or drive
-            prefixes.
-
-    """
-    cleaned = _UNSAFE_SEGMENT.sub('_', str(name)).strip(' .')
-    if not cleaned or cleaned in {'.', '..'}:
-        return fallback
-    return cleaned
-
-
-def safe_path(
-    base: pathlib.Path | str,
-    name: pathlib.Path | str) -> pathlib.Path:
-    """Returns `base / name`, verifying that it stays inside `base`.
-
-    Args:
-        base: directory that the resulting path must stay inside.
-        name: relative path or filename under `base`.
-
-    Raises:
-        ValueError: if `name` is empty, absolute, contains a Windows drive
-            or backslash traversal, or resolves outside `base`.
-
-    Returns:
-        The joined path inside `base`.
-
-    """
-    text = str(name)
-    if not text or text in {'.', '..'}:
-        message = f'invalid file name {name!r}'
-        raise ValueError(message)
-    root = pathlib.Path(base).resolve()
-    candidate = pathlib.Path(text)
-    if candidate.is_absolute() or candidate.drive:
-        message = f'path {name!r} escapes {root}'
-        raise ValueError(message)
-    joined = (root / candidate).resolve()
-    try:
-        joined.relative_to(root)
-    except ValueError as error:
-        message = f'path {name!r} escapes {root}'
-        raise ValueError(message) from error
-    return pathlib.Path(base) / candidate
 
 
 def unwrap_categorical(values: pd.Series) -> pd.Series:
@@ -683,27 +553,6 @@ def select_columns(
 
 
 
-def technique_and_step(node: Any) -> tuple[str, str] | None:
-    """Returns the technique that a step wraps and the step's own name.
-
-    `chrisjen` names a step that wraps a technique "{technique}_{step}"
-    (such as "logit_model").
-
-    Args:
-        node: a node in a workflow.
-
-    Returns:
-        The name of the technique and of the step (such as "logit" and
-            "model"), or `None` if `node` is not a step that wraps a node.
-
-    """
-    contents = getattr(node, 'contents', None)
-    if not isinstance(node, chrisjen.Step) or contents is None:
-        return None
-    technique = str(contents.name)
-    return technique, str(node.name).removeprefix(f'{technique}_')
-
-
 def warn_of_misspellings(
     tool: Callable[..., Any],
     parameters: Mapping[str, Any],
@@ -711,11 +560,10 @@ def warn_of_misspellings(
     technique: str) -> None:
     """Logs a warning for parameters that look like a misspelled name.
 
-    A tool is only passed the parameters that it accepts (see
-    `accepted_parameters`), since a section of the settings can be shared by
-    several techniques. So a parameter whose name is misspelled would be left
-    out without a word. One that is left out is reported if its name is
-    nearly that of a parameter that the tool accepts and that was not set.
+    It is `chrisjen.utilities.warn_of_misspellings`, except that the names of
+    the parameters of a class with a `get_params` method (the scikit-learn
+    convention) are those of a default instance, since such a class may
+    accept any keyword in its signature.
 
     Args:
         tool: the tool (usually a class).
@@ -724,75 +572,14 @@ def warn_of_misspellings(
         technique: name of the technique, for the message.
 
     """
-    left_out = [str(name) for name in parameters if name not in accepted]
-    if not left_out:
-        return
     names: Iterable[str] | None = None
     if isinstance(tool, type) and hasattr(tool, 'get_params'):
         names = _default_parameter_names(tool)
-    if names is None:
-        try:
-            names = inspect.signature(tool).parameters
-        except (TypeError, ValueError):
-            return
-    unset = [name for name in names if name not in accepted]
-    for name in left_out:
-        close = difflib.get_close_matches(name, unset, n = 1, cutoff = 0.85)
-        if close:
-            logger.warning(
-                f'{technique!r} does not use the parameter {name!r}: did you '
-                f'mean {close[0]!r}?')
+    chrisjen.utilities.warn_of_misspellings(
+        tool, parameters, accepted, technique, names = names)
 
 
 """ Private Functions """
-
-
-def _extra_of(package: str) -> str | None:
-    """Returns the optional `amos` extra that installs a package.
-
-    Args:
-        package: the name that the package is imported by (such as
-            "imblearn").
-
-    Returns:
-        The extra (such as "sampling"), or `None` if no extra installs it.
-            `options._EXTRAS` is checked first, and then the extras in
-            amos's requirements (other than "all").
-
-    """
-    if package in options._EXTRAS:
-        return options._EXTRAS[package]
-    for name, extra in _requirements():
-        imported = options._IMPORT_NAMES.get(name, name.replace('-', '_'))
-        if extra not in {None, 'all'} and imported == package:
-            return extra
-    return None
-
-
-@functools.cache
-def _requirements() -> tuple[tuple[str, str | None], ...]:
-    """Returns the packages that amos requires, and the extra of each.
-
-    Returns:
-        The name of each package in amos's requirements (as installed, such
-            as "scikit-learn"), in order, with the extra that installs it,
-            or `None` for one that is always installed. Empty if amos's
-            metadata cannot be found (as when it is not installed).
-
-    """
-    try:
-        lines = importlib.metadata.requires('amos') or []
-    except importlib.metadata.PackageNotFoundError:
-        return ()
-    found = []
-    for line in lines:
-        name = _REQUIREMENT_NAME.match(line)
-        extra = _REQUIREMENT_EXTRA.search(line)
-        if name is not None:
-            found.append((
-                name.group(0).lower(),
-                None if extra is None else extra.group(1)))
-    return tuple(found)
 
 
 def _built_parameter_names(tool: Callable[..., Any]) -> frozenset[str] | None:

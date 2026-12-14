@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
 import camina
+import chrisjen
 import numpy as np
 import pandas as pd
 
@@ -216,7 +217,7 @@ class Model(base.Operation, abc.ABC):
             self.name,
             role = 'model',
             kind = self._namify(),
-            tool = utilities.describe_tool(path),
+            tool = chrisjen.utilities.describe_tool(path),
             task = task,
             parameters = recorded_params,
             search = search,

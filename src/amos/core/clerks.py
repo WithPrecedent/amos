@@ -2,7 +2,8 @@
 
 A project's code is usually kept in a folder of a "code" folder (such as
 "projects/code/my_study"), and amos keeps its data and results beside the
-"code" folder, in the "workspace" that holds it:
+"code" folder, in the "workspace" that holds it, as a
+`nagata.WorkspaceManager` does:
 
     projects/                (the workspace)
         code/
@@ -29,7 +30,6 @@ Contents:
 from __future__ import annotations
 
 import dataclasses
-import os
 import pathlib
 
 import nagata
@@ -38,18 +38,18 @@ from . import options
 
 
 @dataclasses.dataclass
-class Clerk(nagata.FileManager):
+class Clerk(nagata.WorkspaceManager):
     """The file manager of a project, which keeps data and results outside it.
 
-    It is the `clerk` of a `Project` (a `nagata.FileManager`): loaders look
-    for data files and save downloads in its `input_folder`, intermediate
-    files are kept in its `interim_folder`, and `Project.export` saves each
-    run in a folder of its `output_folder` named for the run. By default,
-    these are the "data" and "studies" folders of the workspace (see
-    `workspace`), so every project keeps its data and results in the same
-    places, outside its code. A project's own data can be kept in a
-    subfolder of the data folder (such as "crime/nibrs"), named by
-    `data_subfolder`.
+    It is the `clerk` of a `Project` (a `nagata.WorkspaceManager`): loaders
+    look for data files and save downloads in its `input_folder`,
+    intermediate files are kept in its `interim_folder`, and
+    `Project.export` saves each run in a folder of its `output_folder` named
+    for the run. By default, these are the "data" and "studies" folders of
+    the workspace (see `workspace`), so every project keeps its data and
+    results in the same places, outside its code. A project's own data can
+    be kept in a subfolder of the data folder (such as "crime/nibrs"), named
+    by `data_subfolder`.
 
     Each folder can be set in the "files" section of a project's settings
     (relative folders are in `root_folder`), and the folders are made if
@@ -71,44 +71,23 @@ class Clerk(nagata.FileManager):
 
     """
 
-    root_folder: pathlib.Path | str | None = None  # type: ignore[assignment]
     # The defaults are read from `options` when a clerk is made, so that a
     # change to them takes effect.
     input_folder: pathlib.Path | str = dataclasses.field(
         default_factory = lambda: options._DATA_FOLDER)
-    interim_folder: pathlib.Path | str = 'input'
     output_folder: pathlib.Path | str = dataclasses.field(
         default_factory = lambda: options._STUDIES_FOLDER)
-    data_subfolder: pathlib.Path | str | None = None
 
-    """ Initialization Methods """
+    """ Private Methods """
 
-    def __post_init__(self) -> None:
-        """Finds the workspace and puts the data subfolder in the input folder.
+    def _find_workspace(self) -> pathlib.Path:
+        """Returns the workspace, when `root_folder` is not given.
 
-        Then `nagata.FileManager` makes each folder (relative folders in the
-        workspace).
+        Returns:
+            The folder that `workspace` finds.
 
         """
-        root = workspace() if self.root_folder is None else self.root_folder
-        self.root_folder = pathlib.Path(root).expanduser()
-        self.root_folder.mkdir(parents = True, exist_ok = True)
-        aliases = {'root', 'input', 'interim', 'output'}
-        for field in ('input_folder', 'interim_folder', 'output_folder'):
-            value = getattr(self, field)
-            if isinstance(value, str) and value in aliases:
-                continue
-            path = pathlib.Path(value).expanduser()
-            if not path.is_absolute():
-                path = self.root_folder / path
-            setattr(self, field, path)
-        if self.data_subfolder:
-            base_input = (
-                self.root_folder if self.input_folder == 'root'
-                else pathlib.Path(self.input_folder))
-            self.input_folder = base_input / pathlib.Path(
-                self.data_subfolder).expanduser()
-        super().__post_init__()
+        return workspace()
 
 
 """ Public Functions """
@@ -126,16 +105,11 @@ def workspace(start: pathlib.Path | str | None = None) -> pathlib.Path:
             the environment variable in `options._WORKSPACE_VARIABLE`, if it
             is set; otherwise the folder that holds the nearest folder named
             `options._CODE_FOLDER` at or above `start`; and otherwise
-            `start`.
+            `start` (see `nagata.find_workspace`).
 
     """
-    if options._DEFAULT_ROOT is not None:
-        return pathlib.Path(options._DEFAULT_ROOT).expanduser()
-    named = os.environ.get(options._WORKSPACE_VARIABLE)
-    if named:
-        return pathlib.Path(named).expanduser()
-    folder = pathlib.Path(start or pathlib.Path.cwd()).expanduser().resolve()
-    for path in (folder, *folder.parents):
-        if path.name == options._CODE_FOLDER:
-            return path.parent
-    return folder
+    return nagata.find_workspace(
+        start,
+        code_folder = options._CODE_FOLDER,
+        variable = options._WORKSPACE_VARIABLE,
+        root = options._DEFAULT_ROOT)

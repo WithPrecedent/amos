@@ -14,6 +14,7 @@ import dataclasses
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import chrisjen
 import numpy as np
 import pandas as pd
 
@@ -101,7 +102,7 @@ class Tigramite(Inferer, abc.ABC):
             table = table,
             fitted = results,
             details = {
-                'tool': utilities.describe_tool(self.contents),
+                'tool': chrisjen.utilities.describe_tool(self.contents),
                 'max_lag': max_lag,
                 'alpha': alpha,
                 'test': test,

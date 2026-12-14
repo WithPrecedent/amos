@@ -164,7 +164,7 @@ class Validator(base.Operation, abc.ABC):
             item.metrics[f'cv_{name}'] = score['mean']
         item.record(
             self.name,
-            tool = utilities.describe_tool(self.contents),
+            tool = chrisjen.utilities.describe_tool(self.contents),
             parameters = utilities.parameters_of(splitter),
             folds = len(table),
             rows = len(rows),

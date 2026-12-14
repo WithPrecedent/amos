@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import nagata
 
-from ...core import base, clerks, utilities
+from ...core import base, clerks
 
 if TYPE_CHECKING:
     import chrisjen
@@ -185,7 +185,7 @@ class Saver(base.Operation, abc.ABC):
         """
         raw = file_name or '_'.join(
             part for part in (self.project_name, self.name) if part)
-        name = utilities.safe_filename(raw, fallback = 'dataset')
+        name = nagata.safe_filename(raw, fallback = 'dataset')
         branch = base._BRANCH.get()
         if branch:
             name = f'{name}_{_safe_label(branch)}'

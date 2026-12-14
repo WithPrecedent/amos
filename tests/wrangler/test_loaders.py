@@ -8,6 +8,7 @@ import pickle
 import zipfile
 from typing import Any
 
+import chrisjen
 import pandas as pd
 import pytest
 import requests
@@ -294,7 +295,7 @@ def test_a_project_with_a_loader_needs_no_item() -> None:
     assert (result.label, result.seed) == ('target', SEED)
     assert result.history[0]['technique'] == 'load_file'
     assert result.predictions is not None
-    nodes = amos.interface._nodes(project.workflow)
+    nodes = chrisjen.workflows.list_nodes(project.workflow)
     loader = next(n for n in nodes if isinstance(n, amos.Loader))
     assert loader.clerk is project.clerk
     # Applying again loads the data again, into a new dataset.

@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import camina
+import chrisjen
 import numpy as np
 import pandas as pd
 
@@ -759,7 +760,7 @@ class FixedEffects:
                 "ci_upper". The fixed effects themselves are not listed.
 
         """
-        with utilities.preserved_logging():
+        with chrisjen.utilities.preserved_logging():
             table: pd.DataFrame = self.results.tidy().iloc[:, :6].copy()
         table.columns = [
             'coefficient', 'standard_error', 'statistic', 'p_value',
@@ -806,7 +807,7 @@ class FixedEffects:
             formula = f'{formula} | {effects}'
         vcov: Any = {'CRV1': 'amos_cluster'} if self.cluster else 'hetero'
         # pyfixest configures the root logger when it runs.
-        with utilities.preserved_logging():
+        with chrisjen.utilities.preserved_logging():
             if self.family == 'gaussian':
                 self.results = pyfixest.feols(
                     formula, data = data, vcov = vcov)
@@ -961,7 +962,7 @@ class FixedEffects:
 
         """
         if self.effect_levels_ is None:
-            with utilities.preserved_logging():
+            with chrisjen.utilities.preserved_logging():
                 estimates = self.results.fixef()
             self.effect_levels_ = [
                 {
@@ -985,7 +986,7 @@ class FixedEffects:
 
         """
         data = self._frame(x)
-        with utilities.preserved_logging():
+        with chrisjen.utilities.preserved_logging():
             link = np.array(
                 self.results.predict(newdata = data, type = 'link'),
                 dtype = float)
@@ -1747,7 +1748,7 @@ class BayesianMixedModel:
         data[self._response_name(y)] = target
         self.data_ = data
         self._model = None
-        with utilities.preserved_logging():
+        with chrisjen.utilities.preserved_logging():
             self.posterior_ = self._bambi_model().fit(
                 draws = self.draws,
                 tune = self.tune,
@@ -1863,7 +1864,7 @@ class BayesianMixedModel:
         """
         if self._model is None:
             bambi = utilities.import_tool('bambi')
-            with utilities.preserved_logging():
+            with chrisjen.utilities.preserved_logging():
                 self._model = bambi.Model(
                     self._formula(),
                     self.data_,
@@ -1962,7 +1963,7 @@ class BayesianMixedModel:
         """
         model = self._bambi_model()
         parent = model.family.likelihood.parent
-        with utilities.preserved_logging(), warnings.catch_warnings():
+        with chrisjen.utilities.preserved_logging(), warnings.catch_warnings():
             # Bambi needs "sample_new_groups" to draw the effects of new
             # groups, and warns that a later version will not.
             warnings.simplefilter('ignore')
@@ -2133,7 +2134,7 @@ class BayesianAdditiveTrees:
             self.classes_, target = _two_classes(
                 target, 'BART with the "bernoulli" likelihood')
         target = target.astype(float)
-        with utilities.preserved_logging(), pm.Model():
+        with chrisjen.utilities.preserved_logging(), pm.Model():
             trees = bart.BART(
                 'mu', features, target,
                 m = self.m, alpha = self.alpha, beta = self.beta)

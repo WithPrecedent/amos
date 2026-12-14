@@ -146,7 +146,7 @@ class Inferer(base.Operation, base.Visualizer, abc.ABC):
             item.tables[f'{self.name}_{suffix}'] = table
         item.fitted[self.name] = found.fitted
         details = {
-            'tool': utilities.describe_tool(type(found.fitted)),
+            'tool': chrisjen.utilities.describe_tool(type(found.fitted)),
             **found.details}
         if found.effect:
             details['effect'] = (

@@ -530,7 +530,7 @@ repository" button reads the same information from
 @software{yung_amos,
   author  = {Yung, Corey Rayburn},
   title   = {amos: Automated Modeling for Open Scholarship},
-  version = {0.11.1},
+  version = {0.11.2},
   year    = {2026},
   url     = {https://github.com/WithPrecedent/amos},
   license = {Apache-2.0}

@@ -11,19 +11,16 @@ Contents:
 
 from __future__ import annotations
 
-import copy
+import contextlib
 import dataclasses
-import importlib
-import math
 import weakref
-from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 import chrisjen
 import numpy as np
 import pandas as pd
 
-from . import base, metrics, utilities
+from . import base, metrics
 
 
 @dataclasses.dataclass
@@ -115,10 +112,8 @@ class Experiment(chrisjen.Contest):
         default_factory = dict)
     skipped: dict[str, list[dict[str, Any]]] = dataclasses.field(
         default_factory = dict)
-    excluded: dict[str, str] = dataclasses.field(default_factory = dict)
     violations: dict[str, list[str]] = dataclasses.field(
         default_factory = dict)
-    n_jobs: int | None = 1
     # How many entries of `history` the item had before any path was tried.
     _inherited: int = dataclasses.field(
         default = 0, init = False, repr = False)
@@ -143,32 +138,15 @@ class Experiment(chrisjen.Contest):
         """
         self.outcomes = {}
         self.skipped = {}
-        self.excluded = {}
         self.violations = {}
         self._inherited = len(getattr(item, 'history', ()))
-        self.results = {}
-        self.scores = {}
-        winner: str | None = None
-        best: Any = None
         with base.skipping_incompatible_techniques():
-            for label, result in self.each_path(item, **kwargs):
-                score = self.compare([result])[0]
-                self.scores[label] = score
-                self._observe(label, result)
-                if _is_better_score(score, winner, self.scores):
-                    if self.conserve_memory:
-                        self.results.clear()
-                    winner, best = label, result
-                    self.results[label] = result
-                elif not self.conserve_memory:
-                    self.results[label] = result
-                del result
-        self.winner = winner
-        if best is None and self.excluded:
-            reasons = '; '.join(
-                f'{label}: {reason}' for label, reason in self.excluded.items())
-            message = f'{self.name!r} left out every path: {reasons}'
-            raise base.AssumptionError(message)
+            try:
+                best = super().apply(item, **kwargs)
+            except chrisjen.SkippedPathError as error:
+                # Every path was left out (`chrisjen` leaves out each path
+                # whose technique raised a `SkippedBranchError`).
+                raise base.AssumptionError(str(error)) from error
         if isinstance(best, base.Dataset):
             best.branches = self._branches()
             best.tables[f'{self.name}_comparison'] = self.tabulate()
@@ -187,55 +165,6 @@ class Experiment(chrisjen.Contest):
                 paths = len(self.scores),
                 **details)
         return best
-
-    def each_path(
-        self,
-        item: Any,
-        **kwargs: Any) -> Iterator[tuple[str, Any]]:
-        """Applies each path to its own copy of `item`, as a branch.
-
-        With `n_jobs` of 1, the paths are applied one at a time, each only
-        when its result is asked for (as in `chrisjen`'s `each_path`), so
-        that a result can be dropped before the next is made. Otherwise,
-        they are applied in other processes, at most `n_jobs` at once, and
-        their results are given back in the order of the paths. A path that
-        is left out (see `base.SkippedBranchError`) gives no result, and why
-        it was left out is kept in `excluded`.
-
-        Args:
-            item: data or object to change. It is not changed itself.
-            **kwargs: keyword arguments passed to the nodes.
-
-        Raises:
-            ValueError: if there are no paths.
-
-        Yields:
-            tuple[str, Any]: the label of each path and its result.
-
-        """
-        paths = self.walk()
-        if not paths:
-            message = f'{self.name!r} has no paths to compare'
-            raise ValueError(message)
-        state = dataclasses.replace(
-            base.workflow_state(), in_experiment = True)
-        results: Iterable[Any]
-        if self.n_jobs in (None, 1):
-            results = (
-                _apply_path(path, item, state, kwargs) for path in paths)
-        else:
-            joblib = importlib.import_module('joblib')
-            parallel = joblib.Parallel(
-                n_jobs = self.n_jobs, return_as = 'generator')
-            results = parallel(
-                joblib.delayed(_apply_path)(path, item, state, kwargs)
-                for path in paths)
-        for path, result in zip(paths, results, strict = True):
-            label = chrisjen.utilities.label_path(path)
-            if isinstance(result, _LeftOut):
-                self.excluded[label] = result.reason
-                continue
-            yield label, result
 
     def tabulate(self) -> pd.DataFrame:
         """Returns a table comparing every path of the most recent call.
@@ -290,7 +219,7 @@ class Experiment(chrisjen.Contest):
 
         """
         paths = self.walk()
-        columns = _step_names(paths)
+        columns = chrisjen.workflows.name_path_positions(paths)
         criterion = getattr(self.criteria, 'name', None)
         branches = []
         for path in paths:
@@ -341,73 +270,43 @@ class Experiment(chrisjen.Contest):
         if violations:
             self.violations[label] = violations
 
+    def _path_state(self) -> base.WorkflowState:
+        """Returns the settings of the workflow that each path is applied in.
+
+        Each path is a branch of the experiment (see `base.in_experiment`),
+        and the settings of the workflow are kept in context variables,
+        which a path applied in another process does not share.
+
+        Returns:
+            The settings of the workflow (see `base.workflow_state`), marked
+                as a branch of an experiment.
+
+        """
+        return dataclasses.replace(
+            base.workflow_state(), in_experiment = True)
+
+    @staticmethod
+    def _restored_path_state(
+        state: base.WorkflowState,
+        label: str) -> contextlib.AbstractContextManager[Any]:
+        """Returns a context that applies a path with the workflow's settings.
+
+        Args:
+            state: the settings that `_path_state` returned.
+            label: the label of the path, which is the label of its branch
+                (after the label of the branch that the experiment is in, if
+                it is in one).
+
+        Returns:
+            The context (see `base.restored_workflow_state`).
+
+        """
+        branch = f'{state.branch} | {label}' if state.branch else label
+        return base.restored_workflow_state(
+            dataclasses.replace(state, branch = branch))
+
 
 """ Private Functions """
-
-
-@dataclasses.dataclass(frozen = True)
-class _LeftOut:
-    """The result of a path that was left out of an experiment.
-
-    Args:
-        reason: why it was left out.
-
-    """
-
-    reason: str
-
-
-def _apply_path(
-    path: Sequence[Any],
-    item: Any,
-    state: base.WorkflowState,
-    kwargs: Mapping[str, Any]) -> Any:
-    """Applies copies of the nodes of a path to a copy of `item`.
-
-    This may run in another process (or thread), so it first restores the
-    settings of the workflow that the experiment is in, with the label of
-    the path as the label of the branch (after the label of the branch that
-    the experiment is in, if it is in one).
-
-    Args:
-        path: the nodes of the path.
-        item: data or object to change. It is not changed itself.
-        state: the settings of the workflow (see `base.workflow_state`).
-        kwargs: keyword arguments passed to the nodes.
-
-    Returns:
-        The result of the last node, or a `_LeftOut` with the reason if a
-            technique left the path out (see `base.SkippedBranchError`).
-
-    """
-    result = copy.deepcopy(item)
-    label = chrisjen.utilities.label_path(path)
-    branch = f'{state.branch} | {label}' if state.branch else label
-    state = dataclasses.replace(state, branch = branch)
-    with base.restored_workflow_state(state):
-        try:
-            for node in path:
-                result = copy.deepcopy(node).apply(result, **kwargs)
-        except base.SkippedBranchError as error:
-            return _LeftOut(reason = str(error))
-    return result
-
-
-def _is_better_score(
-    score: Any,
-    winner: str | None,
-    scores: Mapping[str, Any]) -> bool:
-    """Returns whether `score` beats the current winner, ranking NaNs last."""
-    if winner is None:
-        return True
-    best = scores[winner]
-    score_nan = isinstance(score, float | np.floating) and math.isnan(score)
-    best_nan = isinstance(best, float | np.floating) and math.isnan(best)
-    if score_nan:
-        return False
-    if best_nan:
-        return True
-    return bool(score > best)
 
 
 def _outcome(item: base.Dataset) -> base.Dataset:
@@ -442,42 +341,6 @@ def _outcome(item: base.Dataset) -> base.Dataset:
         metrics = dict(item.metrics))
 
 
-def _step_names(paths: list[list[Any]]) -> dict[int, str]:
-    """Returns a name for each position in the paths that holds alternatives.
-
-    A position is named for its step (as in the settings) if it holds steps,
-    or else for the genre of the techniques in it (such as "scaler"), or else
-    "step_{n}". Positions that hold workers, which are part of every path
-    rather than alternatives, are not named.
-
-    Args:
-        paths: the paths of a worker, as lists of nodes.
-
-    Returns:
-        The name of each position, by its index in a path.
-
-    """
-    names: dict[int, str] = {}
-    for position in range(max((len(p) for p in paths), default = 0)):
-        nodes = [p[position] for p in paths if position < len(p)]
-        if all(isinstance(n, chrisjen.Worker) for n in nodes):
-            continue
-        name = None
-        for node in nodes:
-            parts = utilities.technique_and_step(node)
-            if parts is not None:
-                name = parts[1]
-                break
-            if isinstance(node, base.Operation):
-                name = chrisjen.library.classify(type(node))
-                break
-        name = name or f'step_{position + 1}'
-        while name in names.values():
-            name = f'{name}_{position + 1}'
-        names[position] = name
-    return names
-
-
 def _technique_of(node: Any) -> str:
     """Returns the name of the technique that a node in a path applies.
 
@@ -488,5 +351,5 @@ def _technique_of(node: Any) -> str:
         The name of the technique that a step wraps, or the node's name.
 
     """
-    parts = utilities.technique_and_step(node)
+    parts = chrisjen.workflows.technique_and_step(node)
     return str(node.name) if parts is None else parts[0]

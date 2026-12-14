@@ -44,6 +44,7 @@ from collections.abc import (
 from typing import IO, Any, cast
 
 import indexed_bzip2  # type: ignore[import-not-found]
+import nagata
 import numpy as np
 import pandas as pd
 import pyarrow as pa  # type: ignore[import-untyped]
@@ -150,7 +151,7 @@ class LoadChunks(Loader):
             if stream:
                 target = text
             else:
-                destination = utilities.safe_path(
+                destination = nagata.safe_path(
                     folder, file_name or _web._name_of(text))
                 target = _web.download_file(
                     text,

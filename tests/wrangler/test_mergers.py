@@ -7,6 +7,7 @@ import os
 import pathlib
 import warnings
 
+import chrisjen
 import numpy as np
 import pandas as pd
 import pytest
@@ -614,7 +615,7 @@ def test_mergers_work_in_a_project(
         'load_file', 'merge_keys', 'merge_ranges']
     assert result.history[1]['source'] == 'courts.csv'
     assert result.history[1]['matched'] == 4
-    nodes = amos.interface._nodes(project.workflow)
+    nodes = chrisjen.workflows.list_nodes(project.workflow)
     merger = next(n for n in nodes if isinstance(n, amos.Merger))
     assert merger.clerk is project.clerk
     assert amos.library.classify('merge_summary') == 'merger'

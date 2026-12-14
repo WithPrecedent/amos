@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import chrisjen
 import numpy as np
 import pandas as pd
 import pytest
@@ -127,7 +128,7 @@ def test_auto_is_resolved_from_its_step(step: str, genre: str) -> None:
         'analyst': {'steps': [step], f'{step}_techniques': 'auto'},
     }
     project = amos.Project.create(settings, automatic = False)
-    nodes = amos.interface._nodes(project.workflow)
+    nodes = chrisjen.workflows.list_nodes(project.workflow)
     found = [node for node in nodes if isinstance(node, auto.Auto)]
     assert [node.genre for node in found] == [genre]
 
@@ -142,7 +143,7 @@ def test_auto_is_resolved_from_its_worker(worker: str, genre: str) -> None:
     }
     project = amos.Project.create(settings, automatic = False)
     found = [
-        node for node in amos.interface._nodes(project.workflow)
+        node for node in chrisjen.workflows.list_nodes(project.workflow)
         if isinstance(node, auto.Auto)]
     assert [node.genre for node in found] == [genre]
 

@@ -15,6 +15,8 @@ import pathlib
 import urllib.parse
 from typing import Any
 
+import nagata
+
 from ...core import utilities
 from . import _web
 from ._base import Loader
@@ -132,7 +134,7 @@ class Download(Loader):
                 resume = resume,
                 required_member = required_member)
         else:
-            destination = utilities.safe_path(
+            destination = nagata.safe_path(
                 folder, file_name or _web._name_of(text))
             path = _web.download_file(
                 text,

@@ -46,9 +46,10 @@ import zipfile
 from collections.abc import Iterator
 from typing import Any
 
+import nagata
 import requests
 
-from ...core import options, utilities
+from ...core import options
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +344,7 @@ def download_linked_file(
     """
     folder = pathlib.Path(folder).expanduser()
     if file_name:
-        target = utilities.safe_path(folder, file_name)
+        target = nagata.safe_path(folder, file_name)
         if target.is_file() and not refresh:
             return target
     with _managed_session(session) as active:
@@ -363,13 +364,13 @@ def download_linked_file(
         # (if every one fails) is the one raised.
         for address in addresses[:-1]:
             try:
-                destination = utilities.safe_path(
+                destination = nagata.safe_path(
                     folder, file_name or _name_of(address))
                 return fetch(address, destination)
             except ValueError as error:
                 logger.info('skipped %s: %s', address, error)
         last = addresses[-1]
-        destination = utilities.safe_path(folder, file_name or _name_of(last))
+        destination = nagata.safe_path(folder, file_name or _name_of(last))
         return fetch(last, destination)
 
 

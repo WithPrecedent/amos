@@ -475,7 +475,7 @@ def resolve(worker: Any) -> None:
     for node in worker:
         if isinstance(node, chrisjen.Step):
             contents = node.contents
-            parts = utilities.technique_and_step(node)
+            parts = chrisjen.workflows.technique_and_step(node)
             if (
                 isinstance(contents, Auto)
                 and contents.genre is None

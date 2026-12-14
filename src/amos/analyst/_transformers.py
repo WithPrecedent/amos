@@ -37,6 +37,7 @@ import inspect
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import chrisjen
 import numpy as np
 import pandas as pd
 
@@ -112,7 +113,7 @@ class Transformer(base.Operation, abc.ABC):
         if not selected:
             item.record(
                 self.name,
-                tool = utilities.describe_tool(self.contents),
+                tool = chrisjen.utilities.describe_tool(self.contents),
                 columns = [],
                 note = 'there were no columns to transform')
             return item
@@ -156,7 +157,7 @@ class Transformer(base.Operation, abc.ABC):
         item.fitted[self.name] = tool
         item.record(
             self.name,
-            tool = utilities.describe_tool(
+            tool = chrisjen.utilities.describe_tool(
                 tool if self.contents is None else self.contents),
             parameters = utilities.parameters_of(tool),
             columns = selected,

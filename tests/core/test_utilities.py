@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import logging
 import statistics
 
 import chrisjen
@@ -46,14 +45,6 @@ def test_accepted_parameters_keeps_everything_if_it_cannot_tell() -> None:
     assert utilities.accepted_parameters(Opaque(), {'a': 1}) == {'a': 1}
 
 
-def test_describe_tool() -> None:
-    assert utilities.describe_tool(None) is None
-    assert utilities.describe_tool('a.b') == 'a.b'
-    assert utilities.describe_tool(statistics.fmean) == 'statistics.fmean'
-    scaler = sklearn.preprocessing.MinMaxScaler()
-    assert utilities.describe_tool(scaler).endswith('MinMaxScaler')
-
-
 def test_environment_records_python_and_packages() -> None:
     environment = utilities.environment()
     assert set(environment) == {'python', 'platform', 'packages'}
@@ -76,11 +67,19 @@ def test_import_tool_names_the_extra_for_a_missing_package(
 
 
 def test_the_extras_come_from_the_requirements() -> None:
-    assert utilities._extra_of('imblearn') == 'sampling'
-    assert utilities._extra_of('statsmodels') == 'statistics'
-    assert utilities._extra_of('docx') == 'word'
-    assert utilities._extra_of('yaml') == 'settings'
-    assert utilities._extra_of('numpy') is None
+
+    def extra_of(package: str) -> str | None:
+        return chrisjen.utilities.extra_of(
+            package,
+            'amos',
+            extras = options._EXTRAS,
+            import_names = options._IMPORT_NAMES)
+
+    assert extra_of('imblearn') == 'sampling'
+    assert extra_of('statsmodels') == 'statistics'
+    assert extra_of('docx') == 'word'
+    assert extra_of('yaml') == 'settings'
+    assert extra_of('numpy') is None
     packages = utilities.environment()['packages']
     assert {'amos', 'camina', 'nagata', 'scikit-learn'} <= set(packages)
 
@@ -160,16 +159,6 @@ def test_optuna_search_space() -> None:
     assert space['rate'].log
     assert not space['share'].log
     assert type(space['kind']).__name__ == 'CategoricalDistribution'
-
-
-def test_preserved_logging_restores_the_root_logger() -> None:
-    root = logging.getLogger()
-    level, handlers = root.level, list(root.handlers)
-    with utilities.preserved_logging():
-        logging.basicConfig(level = logging.INFO, force = True)
-        assert root.level == logging.INFO
-    assert root.level == level
-    assert root.handlers == handlers
 
 
 class _Named:

@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## 0.11.2
+
+### Moved upstream
+
+The parts of amos that are about workflows or files, rather than data, are
+now in `chrisjen` 0.5.1 and `nagata` 0.2.2, which amos requires.
+
+* `Experiment` is built on `chrisjen.Contest`, which now applies paths at
+  once (`n_jobs`), leaves out paths whose techniques raise a
+  `chrisjen.SkippedPathError` (`SkippedBranchError` is one), and ranks NaN
+  scores last. An `Experiment` keeps only the winner and the newest result
+  in memory with `conserve_memory`, as it says. Before, it also held on to
+  the previous result.
+* `Project.winning_settings` extends `chrisjen.Project.winning_settings`,
+  adding the searched parameters, the "pipeline" setting, the
+  model-specific techniques, and the feature groups.
+* `Pipeline` is a `chrisjen.Preset`, and `pipelines.expand` fills in the
+  settings with `chrisjen.presets.expand_presets`.
+* `Clerk` is a `nagata.WorkspaceManager`, and `clerks.workspace` uses
+  `nagata.find_workspace` with amos's options.
+* **Breaking:** removed `utilities.describe_tool`,
+  `utilities.preserved_logging`, and `utilities.technique_and_step` (use
+  `chrisjen.utilities.describe_tool`, `chrisjen.utilities.preserved_logging`,
+  and `chrisjen.workflows.technique_and_step`) and `utilities.safe_filename`
+  and `utilities.safe_path` (use `nagata.safe_filename` and
+  `nagata.safe_path`). `utilities.import_tool` and
+  `utilities.warn_of_misspellings` call their `chrisjen` versions, so the
+  warning for a misspelled parameter is now logged by `chrisjen.utilities`.
+
 ## 0.11.1
 
 ### Security & Safety
