@@ -807,6 +807,7 @@ def test_plots_of_a_critic_make_its_table_if_it_is_missing(
 
 @pytest.mark.parametrize(('name', 'package'), [
     ('distribution_plots', None),
+    ('dummy_bars', None),
     ('frequency_plots', None),
     ('missing_bars', None),
     ('association_rules_plot', 'mlxtend')])
@@ -844,6 +845,29 @@ def test_distribution_plots_draw_every_column(mixed: amos.Dataset) -> None:
     # The counts of rows of every panel share their range, from 0.
     assert len({a.get_ylim() for a in axes}) == 1
     assert axes[0].get_ylim()[0] == 0
+
+
+def test_dummy_bars_draw_the_percent_of_each_dummy(
+    mixed: amos.Dataset,
+    classified: amos.Dataset) -> None:
+    mixed.data['common'] = (mixed.data['income'] > 1000).astype('int8')
+    plots.DummyBars().apply(mixed)
+    axes = mixed.figures['dummy_bars'].axes[0]
+    # The most common dummy is at the top, and every bar is on a scale of
+    # percents.
+    labels = [t.get_text() for t in axes.get_yticklabels()]
+    assert labels == ['member', 'common']
+    assert axes.get_xlim() == (0, 100)
+    table = amos.describers.DummyFrequencies().describe(mixed)
+    widths = [bar.get_width() for bar in axes.patches]
+    assert widths == pytest.approx(
+        list(table.loc[['member', 'common'], 'percent']))
+    count = table.loc['member', 'count']
+    texts = [t.get_text() for t in axes.texts]
+    assert any(t.endswith(f'(n = {count})') for t in texts)
+    plots.DummyBars().apply(classified)
+    axes = classified.figures['dummy_bars'].axes[0]
+    assert axes.texts[0].get_text() == 'there are no dummies'
 
 
 def test_frequency_plots_draw_the_share_of_each_value(

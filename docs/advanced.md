@@ -778,9 +778,10 @@ or a column of only 0s and 1s is a dummy, other numbers are numerical, and a
 categorical column or text with few values is categorical. Dates, longer
 text, and the groups are left as they are. A classified label of booleans (or
 0s and 1s) becomes a dummy. The kinds are kept in `Dataset.kinds`, so a dummy
-is one of the dataset's `booleans` even though it holds numbers, and
+is one of the dataset's `booleans` even though it holds numbers,
 `frequencies` with `columns = all` counts the dummies with the categorical
-columns:
+columns, and `dummy_frequencies` gives the number and percent of the rows in
+which each dummy is 1:
 
 ```python
 print(wrangled.booleans, wrangled.categoricals, wrangled.numerics)
@@ -1956,7 +1957,7 @@ into a few families:
 
 | Family | Plots |
 | --- | --- |
-| The data | `histograms`, `box_plots`, `count_plots`, `distribution_plots`, `frequency_plots`, `pair_plot`, `correlation_heatmap`, `missing_heatmap`, `missing_bars`, `label_plot`, `association_rules_plot`, `scree_plot`, `loadings_heatmap` |
+| The data | `histograms`, `box_plots`, `count_plots`, `distribution_plots`, `dummy_bars`, `frequency_plots`, `pair_plot`, `correlation_heatmap`, `missing_heatmap`, `missing_bars`, `label_plot`, `association_rules_plot`, `scree_plot`, `loadings_heatmap` |
 | Classifiers | `roc_curve`, `precision_recall_curve`, `det_curve`, `calibration_curve`, `confusion_heatmap`, `classification_report_heatmap` |
 | Regressions | `actual_vs_predicted`, `residual_plot`, `qq_plot`, `influence_plot`, `coefficient_plot`, `estimates_plot` |
 | Models | `importance_plot`, `weights_plot`, `partial_dependence`, `decision_regions`, `learning_curve`, `validation_curve`, `search_plot`, `prediction_intervals`, `bias_variance_plot`, `scorecard_plot`, `shape_functions` |
@@ -2067,6 +2068,7 @@ Each technique draws its table with the plot that suits it:
 | `association_rules` | `association_rules_plot`: each rule's support against its confidence, colored by its lift. |
 | `correlations` | `correlation_heatmap` of the table. |
 | `describe` | `distribution_plots`: a histogram of each column of numbers or dates, and bars of the most common values of each other column. |
+| `dummy_frequencies` | `dummy_bars`: the percent of the rows in which each dummy is 1, with its count. |
 | `frequencies` | `frequency_plots`: the share of the rows with each value, a panel for each column. |
 | `kaplan_meier` | `survival_curves`, with the same "event" and "group". |
 | `label_balance` | `label_plot`. |

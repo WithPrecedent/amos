@@ -117,6 +117,7 @@ Every model has a pipeline of its own for each task that it can do. The
 | [`correlations`][amos.describers.Correlations] | Tabulates the correlations between the numeric columns and the label. |
 | [`describe`][amos.describers.Describe] | Tabulates `pandas`' description of every column, one row per column. |
 | [`distributions`][amos.describers.Distributions] | Finds the distribution that fits each column best, and its skew. |
+| [`dummy_frequencies`][amos.describers.DummyFrequencies] | Counts the rows in which each dummy is 1 (or true), with their percent. |
 | [`frequencies`][amos.describers.Frequencies] | Counts each value of the categorical columns, with its share. |
 | [`is_bernoulli`][amos.describers.IsBernoulli] | Tests whether each column is a Bernoulli distribution (0s and 1s). |
 | [`is_beta`][amos.describers.IsBeta] | Tests whether each column fits a beta distribution. |
@@ -405,6 +406,7 @@ Every model has a pipeline of its own for each task that it can do. The
 | [`det_curve`][amos.plots.DetCurve] | Plots the detection error tradeoff (DET) curve (classification). |
 | [`distribution_fits`][amos.plots.DistributionFits] | Draws each column's histogram with a fitted distribution over it. |
 | [`distribution_plots`][amos.plots.DistributionPlots] | Plots the distribution of every column, in a grid. |
+| [`dummy_bars`][amos.plots.DummyBars] | Plots the percent of the rows in which each dummy is 1, as bars. |
 | [`estimates_plot`][amos.plots.EstimatesPlot] | Plots every model's estimates with their confidence intervals. |
 | [`fairness_plot`][amos.plots.FairnessPlot] | Plots the model's fairness metrics for each group, as bars. |
 | [`frequency_plots`][amos.plots.FrequencyPlots] | Plots the share of the rows with each value of each column, in a grid. |

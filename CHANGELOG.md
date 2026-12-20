@@ -4,7 +4,17 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
-## Unreleased
+## 0.11.3
+
+### New techniques
+
+* `dummy_frequencies` (a describer) tabulates the number and percent of the
+  rows in which each dummy is 1, with the number of rows that have a value
+  and the number that are missing. It counts every feature of 0s and 1s (or
+  booleans) unless "columns" names some, and the percent is of the rows
+  with a value. With `visualize`, it draws `dummy_bars` (a new plot): a bar
+  for each dummy on a scale from 0 to 100 percent, labeled with its percent
+  and count.
 
 ### Documentation
 

@@ -2,6 +2,7 @@
 
 Contents:
     Describe: the `pandas` description of every column.
+    DummyFrequencies: the number and percent of rows in which each dummy is 1.
     Frequencies: the count and share of each value of the categorical columns.
     LabelBalance: the count and share of each value of the label.
     MissingValues: the count and share of missing values in each column.
@@ -15,6 +16,7 @@ import dataclasses
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
+import numpy as np
 import pandas as pd
 
 from ...core import base
@@ -64,6 +66,64 @@ class Describe(Describer):
 
         """
         return {'columns': list(item.tables[self.name].index)}
+
+
+@dataclasses.dataclass
+class DummyFrequencies(Describer):
+    """Counts the rows in which each dummy is 1 (or true), with their percent.
+
+    A dummy is a column of 0s and 1s (or of booleans), with or without
+    missing values. The percent is of the rows in which the dummy has a
+    value, and the table also gives the number of those rows and the number
+    of missing values, as papers usually report them.
+
+    """
+
+    visual: ClassVar[str] = 'dummy_bars'
+
+    def describe(
+        self,
+        item: base.Dataset,
+        columns: Sequence[str] | str | None = None,
+        **kwargs: Any) -> pd.DataFrame:
+        """Returns the number and percent of rows in which each dummy is 1.
+
+        Args:
+            item: the dataset to describe.
+            columns: dummies to count. Defaults to `None`, which counts every
+                feature that is a dummy (including the dummies of
+                `set_kinds`), in order.
+            **kwargs: not used.
+
+        Raises:
+            ValueError: if a column in `columns` is not a dummy.
+
+        Returns:
+            One row for each dummy, with "count" (the rows in which it is 1),
+                "percent" (of the rows in which it has a value), "observed"
+                (the rows in which it has a value), and "missing" columns.
+
+        """
+        if columns is None:
+            columns = [c for c in item.features if _is_dummy(item.data[c])]
+        else:
+            columns = [columns] if isinstance(columns, str) else list(columns)
+            for column in columns:
+                if not _is_dummy(item.data[column]):
+                    message = (
+                        f'{column!r} is not a dummy: its values are not all '
+                        f'0 or 1 (or false or true)')
+                    raise ValueError(message)
+        data = item.data[columns].astype(float)
+        counts = data.sum()
+        observed = data.count()
+        with np.errstate(divide = 'ignore', invalid = 'ignore'):
+            percents = 100 * counts / observed
+        return pd.DataFrame({
+            'count': counts.astype(int),
+            'percent': percents,
+            'observed': observed,
+            'missing': data.isna().sum()})
 
 
 @dataclasses.dataclass
@@ -235,3 +295,35 @@ class Summarize(Describer):
         columns = [
             c for c in item.tables[self.name].index if c not in item.booleans]
         return {'columns': columns, 'split': False}
+
+
+""" Private Functions """
+
+
+def _is_dummy(values: pd.Series) -> bool:
+    """Returns whether `values` are all 0 or 1 (or false or true).
+
+    Missing values are left out, so a dummy may have them, but a column with
+    no other values is not a dummy.
+
+    Args:
+        values: a column of data.
+
+    Returns:
+        Whether `values` are booleans, or numbers that are all 0 or 1, with
+            at least one that is not missing. Categories are not dummies.
+
+    """
+    present = values.dropna()
+    if present.empty or isinstance(present.dtype, pd.CategoricalDtype):
+        return False
+    if pd.api.types.is_bool_dtype(present.dtype):
+        return True
+    if pd.api.types.is_numeric_dtype(present.dtype):
+        return bool(present.isin([0, 1]).all())
+    # Booleans with missing values are often objects. `True` and `False`
+    # equal 1 and 0, but text such as "1" does not.
+    return all(
+        isinstance(v, bool | int | float | np.bool_ | np.number)
+        and v in {0, 1}
+        for v in pd.unique(present.to_numpy()))

@@ -78,6 +78,42 @@ def test_describe(mixed: amos.Dataset) -> None:
     assert mixed.history[-1] == {'technique': 'describe', 'table': 'describe'}
 
 
+def test_dummy_frequencies(mixed: amos.Dataset) -> None:
+    data = mixed.data
+    data['flag'] = (data['income'] > 30000).astype('int8')
+    mixed.kinds['flag'] = 'booleans'
+    # 0s and 1s with missing values, and booleans with missing values.
+    data['older'] = np.where(data['age'].isna(), np.nan, data['age'] > 40)
+    data['listed'] = data['member'].astype(object)
+    data.loc[:4, 'listed'] = None
+    describers.DummyFrequencies().apply(mixed)
+    table = mixed.tables['dummy_frequencies']
+    assert list(table.columns) == ['count', 'percent', 'observed', 'missing']
+    assert list(table.index) == ['member', 'flag', 'older', 'listed']
+    assert table.loc['member', 'count'] == data['member'].sum()
+    assert table.loc['member', 'percent'] == pytest.approx(
+        100 * data['member'].mean())
+    older = data['older'].dropna()
+    assert table.loc['older', 'observed'] == len(older)
+    assert table.loc['older', 'missing'] == data['age'].isna().sum()
+    assert table.loc['older', 'percent'] == pytest.approx(100 * older.mean())
+    assert table.loc['listed', 'missing'] == 5
+    assert mixed.history[-1] == {
+        'technique': 'dummy_frequencies', 'table': 'dummy_frequencies'}
+
+
+def test_dummy_frequencies_of_chosen_columns(mixed: amos.Dataset) -> None:
+    describers.DummyFrequencies().apply(mixed, columns = 'member')
+    assert list(mixed.tables['dummy_frequencies'].index) == ['member']
+    with pytest.raises(ValueError, match = "'region' is not a dummy"):
+        describers.DummyFrequencies().apply(mixed, columns = ['region'])
+
+
+def test_dummy_frequencies_without_dummies(classified: amos.Dataset) -> None:
+    describers.DummyFrequencies().apply(classified)
+    assert classified.tables['dummy_frequencies'].empty
+
+
 def test_frequencies(mixed: amos.Dataset) -> None:
     describers.Frequencies().apply(mixed)
     table = mixed.tables['frequencies']

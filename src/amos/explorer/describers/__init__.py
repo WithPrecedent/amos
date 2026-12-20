@@ -45,6 +45,8 @@ Contents:
         test.
     is_skewed: whether some values are skewed to the left or right.
     Describe: the `pandas` description of every column.
+    DummyFrequencies: the number and percent of rows in which each dummy is
+        1.
     Frequencies: counts each value of the categorical columns, with its share.
     LabelBalance: the count and share of each value of the label.
     MissingValues: the count and share of missing values in each column.
@@ -70,6 +72,7 @@ __all__: list[str] = [
     'Direction',
     'DistributionTest',
     'Distributions',
+    'DummyFrequencies',
     'Family',
     'Frequencies',
     'IsBernoulli',
@@ -124,6 +127,7 @@ from ._distributions import _numbers as _numbers
 from ._distributions import _suits as _suits
 from ._summaries import (
     Describe,
+    DummyFrequencies,
     Frequencies,
     LabelBalance,
     MissingValues,

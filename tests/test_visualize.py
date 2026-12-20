@@ -26,6 +26,7 @@ DESCRIBERS: dict[str, dict[str, Any]] = {
     'correlations': {},
     'describe': {},
     'distributions': {},
+    'dummy_frequencies': {},
     'frequencies': {},
     'is_bernoulli': {},
     'is_beta': {},

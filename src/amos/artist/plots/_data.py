@@ -9,6 +9,7 @@ Contents:
     DistributionFits: each column's histogram with a fitted distribution laid
         over it.
     DistributionPlots: the distribution of every column.
+    DummyBars: the percent of the rows in which each dummy is 1, as bars.
     FrequencyPlots: the share of the rows with each value of each column.
     Histograms: the distribution of each numeric feature.
     LabelPlot: the distribution of the label.
@@ -37,6 +38,8 @@ from ._base import Plot, _figure_legend, _grid, _match_ranges, _table
 # Most distinct whole numbers that a `distribution_fits` draws as a bar each
 # (rather than as a histogram).
 _DISCRETE_BARS: int = 50
+# Percent above which `dummy_bars` puts a bar's label inside it.
+_INSIDE_LABEL_PERCENT: float = 70.0
 
 
 @dataclasses.dataclass
@@ -431,6 +434,66 @@ class DistributionPlots(Plot):
                 axes.bar(list(counts.index), counts.to_numpy())
                 axes.tick_params(axis = 'x', labelrotation = 90)
             axes.set_title(str(column), fontsize = 'small')
+
+
+@dataclasses.dataclass
+class DummyBars(Plot):
+    """Plots the percent of the rows in which each dummy is 1, as bars.
+
+    Draws the table made by `dummy_frequencies` (which is applied if it has
+    not been, or the table named by "source"): a bar for each dummy (up to
+    `limit`, most common first), on a scale from 0 to 100 percent, labeled
+    with its percent and its number of rows. If there are no dummies, the
+    figure says so.
+
+    """
+
+    def draw(
+        self,
+        item: base.Dataset,
+        figure: Any,
+        *,
+        source: str | None = None,
+        limit: int = 30,
+        **kwargs: Any) -> None:
+        """Draws the percent of the rows in which each dummy is 1.
+
+        Args:
+            item: the dataset to draw.
+            figure: the figure to draw on.
+            source: name of the table to draw. Defaults to `None`, which uses
+                the table named "dummy_frequencies", or makes it.
+            limit: most dummies to draw. Defaults to 30.
+            **kwargs: not used.
+
+        """
+        table = _table(
+            item, source, 'dummy_frequencies',
+            describers.DummyFrequencies().describe)
+        table = table.sort_values(
+            'percent', ascending = False, kind = 'stable').head(limit)
+        table = table.iloc[::-1]
+        axes = figure.subplots()
+        bars = axes.barh(
+            [str(c) for c in table.index], table['percent'].to_numpy())
+        axes.set_xlim(0, 100)
+        axes.set_xlabel('percent of the rows in which the dummy is 1')
+        for bar, percent, count in zip(
+            bars, table['percent'], table['count'], strict = True):
+            # Labels of long bars go inside them, so that they stay in the
+            # axes.
+            inside = percent > _INSIDE_LABEL_PERCENT
+            axes.annotate(
+                f'{percent:.1f}% (n = {count:,})',
+                (bar.get_width(), bar.get_y() + bar.get_height() / 2),
+                xytext = (-3 if inside else 3, 0),
+                textcoords = 'offset points',
+                ha = 'right' if inside else 'left', va = 'center',
+                fontsize = 'small', color = 'white' if inside else None)
+        if table.empty:
+            axes.text(
+                0.5, 0.5, 'there are no dummies', ha = 'center',
+                va = 'center', transform = axes.transAxes)
 
 
 @dataclasses.dataclass

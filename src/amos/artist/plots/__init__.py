@@ -40,6 +40,7 @@ Contents:
     DistributionFits: each column's histogram with a fitted distribution
         laid over it.
     DistributionPlots: the distribution of every column.
+    DummyBars: the percent of the rows in which each dummy is 1, as bars.
     EstimatesPlot: every model's estimates in a regression table.
     FairnessPlot: the model's fairness metrics for each group.
     FrequencyPlots: the share of the rows with each value of each column.
@@ -104,6 +105,7 @@ __all__: list[str] = [
     'DetCurve',
     'DistributionFits',
     'DistributionPlots',
+    'DummyBars',
     'EstimatesPlot',
     'FairnessPlot',
     'FrequencyPlots',
@@ -161,6 +163,7 @@ from ._data import (
     CountPlots,
     DistributionFits,
     DistributionPlots,
+    DummyBars,
     FrequencyPlots,
     Histograms,
     LabelPlot,
