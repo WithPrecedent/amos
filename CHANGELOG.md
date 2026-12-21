@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## Unreleased
+
+### Development
+
+* `uv.lock` is in the newer format of uv 0.13 (revision 5). No package's
+  version changed.
+
 ## 0.11.3
 
 ### New techniques
